@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle;
 
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use Google\Cloud\Core\ExponentialBackoff;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\ConnectException;
@@ -83,7 +84,7 @@ class GuzzleRetryMiddleware
     private $nextHandler;
 
     /**
-     *GuzzleRetryMiddleware constructor.
+     * GuzzleRetryMiddleware constructor.
      *
      * @param array<string,mixed> $defaultOptions
      */
@@ -214,11 +215,26 @@ class GuzzleRetryMiddleware
             return false;
         }
 
-        if (Tools::isConnectionError($reason, $options['connect_timeout'] ?? false)) {
-            return true;
+        $connectTimeout = isset($options['connect_timeout']) && is_numeric($options['connect_timeout'])
+            ? (float) $options['connect_timeout']
+            : 2.0;
+
+        if (!Tools::isConnectionError($reason, $connectTimeout)) {
+            return false;
         }
 
-        return false;
+        // For non-idempotent methods (e.g. POST/PATCH), only retry generic "Operation timed out"
+        // when explicitly opted-in or when cURL confirmed 0 bytes were received prior to timeout.
+        $method       = strtoupper($request->getMethod());
+        $isIdempotent = \in_array($method, ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE'], true);
+        if (!$isIdempotent && empty($options['retry_non_idempotent'])) {
+            $message = $reason->getMessage();
+            if (1 === preg_match('/Operation (timed out|timeout)/i', $message) && !str_contains($message, 'with 0 bytes received')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -238,7 +254,7 @@ class GuzzleRetryMiddleware
     {
         $statuses = array_map('\intval', (array) $options['retry_on_status']);
 
-        // Have we reached the maximum number ofAutomatic retries?
+        // Have we reached the maximum number of automatic retries?
         if (0 === $this->countRemainingRetries($options)) {
             return false;
         }
@@ -255,6 +271,20 @@ class GuzzleRetryMiddleware
         // Is the status code one that we can retry on?
         if (empty($response) || !\in_array($response->getStatusCode(), $statuses, true)) {
             return false;
+        }
+
+        $retryAfterHeader = (string) ($options['retry_after_header'] ?? self::RETRY_AFTER_HEADER);
+        if (!empty($options['retry_only_if_retry_after_header']) && !$response->hasHeader($retryAfterHeader)) {
+            return false;
+        }
+
+        // If Retry-After specifies a delay that exceeds our remaining time budget, decline the retry
+        $retryAfterMicros = $this->parseRetryAfterMicroseconds($options, $response);
+        if (null !== $retryAfterMicros && !empty($options['give_up_after_secs'])) {
+            $giveUpAfterTime = $options['first_attempt_microtime'] + abs((int) $options['give_up_after_secs']);
+            if ((microtime(true) + ($retryAfterMicros / 1e6)) >= $giveUpAfterTime) {
+                return false;
+            }
         }
 
         return true;
@@ -277,7 +307,7 @@ class GuzzleRetryMiddleware
     }
 
     /**
-     * Count the number of retries remaining.  Always returns 0 or greater.
+     * Count the number of retries remaining. Always returns 0 or greater.
      *
      * @param array<string,mixed> $options
      */
@@ -312,7 +342,7 @@ class GuzzleRetryMiddleware
         }
 
         // Determine the delay timeout
-        $delayTimeout = $this->determineDelayTimeout($options);
+        $delayTimeout = $this->determineDelayTimeout($options, $response);
 
         // Callback?
         \call_user_func_array(
@@ -340,22 +370,24 @@ class GuzzleRetryMiddleware
      */
     protected function onRetry(int $retryCount, float $delay, RequestInterface &$request, array &$options, ?ResponseInterface $response): void
     {
+        $sanitizedUri = UpstreamHttpException::sanitizeUrl((string) $request->getUri());
+
         Log::info(\sprintf(
             'GuzzleRetryMiddleware Triggered: Request for %s %s failed, retry [%s/%s] in %ss',
             $request->getMethod(),
-            (string) $request->getUri(),
+            $sanitizedUri,
             $retryCount,
             $options['max_retry_attempts'],
             round($delay / 1e6, 2),
         ), [
             'method' => $request->getMethod(),
-            'uri'    => (string) $request->getUri(),
+            'uri'    => $sanitizedUri,
             'status' => empty($response) ? null : $response->getStatusCode(),
         ]);
     }
 
     /**
-     * Return the response,Withdraw header if enabled.
+     * Return the response, with retry header if enabled.
      *
      * @param array<string,mixed> $options
      */
@@ -365,19 +397,60 @@ class GuzzleRetryMiddleware
             return $response;
         }
 
-        return $response->withHeader($options['retry_header'], $options['retry_count']);
+        return $response->withHeader($options['retry_header'], (string) $options['retry_count']);
     }
 
     /**
-     * Determine the delay timeout (in microseconds) according to the options and retry count.
+     * Determine the delay timeout (in microseconds) according to the options, Retry-After header, and retry count.
      *
      * @param array<string,mixed> $options
      *
      * @return float Delay timeout in microseconds
      */
-    protected function determineDelayTimeout(array $options): float
+    protected function determineDelayTimeout(array $options, ?ResponseInterface $response = null): float
     {
+        $retryAfterMicros = $this->parseRetryAfterMicroseconds($options, $response);
+        if (null !== $retryAfterMicros) {
+            return $retryAfterMicros;
+        }
+
         return (float) ExponentialBackoff::calculateDelay((int) $options['retry_count']);
+    }
+
+    /**
+     * Parse numeric or HTTP-date Retry-After header into microseconds if present on the response.
+     *
+     * @param array<string,mixed> $options
+     */
+    protected function parseRetryAfterMicroseconds(array $options, ?ResponseInterface $response = null): ?float
+    {
+        if (null === $response) {
+            return null;
+        }
+
+        $headerName = (string) ($options['retry_after_header'] ?? self::RETRY_AFTER_HEADER);
+        if (!$response->hasHeader($headerName)) {
+            return null;
+        }
+
+        $raw = trim($response->getHeaderLine($headerName));
+        if ('' === $raw) {
+            return null;
+        }
+
+        if (is_numeric($raw)) {
+            return max(0.0, (float) $raw * 1e6);
+        }
+
+        $dateFormat = (string) ($options['retry_after_date_format'] ?? self::DATE_FORMAT);
+        $parsedDate = \DateTimeImmutable::createFromFormat($dateFormat, $raw);
+        $timestamp  = false !== $parsedDate ? $parsedDate->getTimestamp() : strtotime($raw);
+
+        if (false !== $timestamp) {
+            return max(0.0, (float) ($timestamp - time()) * 1e6);
+        }
+
+        return null;
     }
 
     /**

@@ -52,8 +52,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         protected readonly string $soapAction = self::DEFAULT_SOAP_ACTION,
         protected readonly string $trustNamespace = self::DEFAULT_TRUST_NS,
         protected readonly string $wsseNamespace = self::DEFAULT_WSSE_NS,
-        protected readonly array|string|null $cert = null,
-        protected readonly array|string|null $key = null,
+        protected readonly null|array|string $cert = null,
+        protected readonly null|array|string $key = null,
         protected readonly ?string $certPassword = null,
         protected readonly bool $inMemoryCert = true,
         protected readonly array $stsClientOptions = [],
@@ -243,7 +243,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $pendingRequest = Http::withOptions($clientOptions);
 
         $useWsdl = null !== $this->stsWsdl
-            && ''       !== $this->stsWsdl
+            && '' !== $this->stsWsdl
             && (file_exists($this->stsWsdl) || str_starts_with($this->stsWsdl, 'http://') || str_starts_with($this->stsWsdl, 'https://'));
 
         if ($useWsdl) {
@@ -444,7 +444,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         if (false !== $requestedTokenNodes && $requestedTokenNodes->length > 0) {
             $container = $requestedTokenNodes->item(0);
             if ($container instanceof \DOMNode) {
-                $innerXml = $this->extractInnerElementXml($doc, $container);
+                $innerXml = $this->extractInnerElementXml($doc, $xpath, $container);
                 if ('' !== $innerXml) {
                     return $innerXml;
                 }
@@ -458,12 +458,12 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 $securityNodes = $xpath->query('./*[local-name()="Security"]', $rstr);
                 if (false !== $securityNodes && $securityNodes->length > 0) {
                     $secNode = $securityNodes->item(0);
-                    if ($secNode instanceof \DOMNode) {
-                        return trim((string) $doc->saveXML($secNode));
+                    if ($secNode instanceof \DOMElement) {
+                        return $this->serializeElementWithInScopeNamespaces($doc, $xpath, $secNode);
                     }
                 }
 
-                $innerXml = $this->extractInnerElementXml($doc, $rstr);
+                $innerXml = $this->extractInnerElementXml($doc, $xpath, $rstr);
                 if ('' !== $innerXml) {
                     return $innerXml;
                 }
@@ -477,18 +477,50 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
     }
 
     /**
-     * Extract inner child element XML from a container DOMNode.
+     * Extract inner child element XML from a container DOMNode while preserving inherited namespaces.
      */
-    protected function extractInnerElementXml(\DOMDocument $doc, \DOMNode $container): string
+    protected function extractInnerElementXml(\DOMDocument $doc, \DOMXPath $xpath, \DOMNode $container): string
     {
         $parts = [];
         foreach ($container->childNodes as $child) {
             if ($child instanceof \DOMElement) {
-                $parts[] = trim((string) $doc->saveXML($child));
+                $parts[] = $this->serializeElementWithInScopeNamespaces($doc, $xpath, $child);
             }
         }
 
         return implode('', $parts);
+    }
+
+    /**
+     * Materialize any in-scope ancestor XML namespace declarations onto the element before serializing
+     * so standalone reparsing preserves all namespace bindings.
+     */
+    protected function serializeElementWithInScopeNamespaces(\DOMDocument $doc, \DOMXPath $xpath, \DOMElement $element): string
+    {
+        $nsNodes = $xpath->query('namespace::*', $element);
+        if (false !== $nsNodes) {
+            foreach ($nsNodes as $nsNode) {
+                $prefix = (string) ($nsNode->localName ?? '');
+                $uri    = (string) ($nsNode->nodeValue ?? '');
+
+                if ('' === $uri || 'xml' === $prefix) {
+                    continue;
+                }
+
+                if ('' === $prefix || 'xmlns' === $prefix) {
+                    if (!$element->hasAttribute('xmlns')) {
+                        $element->setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns', $uri);
+                    }
+                } else {
+                    $attrName = 'xmlns:'.$prefix;
+                    if (!$element->hasAttribute($attrName)) {
+                        $element->setAttributeNS('http://www.w3.org/2000/xmlns/', $attrName, $uri);
+                    }
+                }
+            }
+        }
+
+        return trim((string) $doc->saveXML($element));
     }
 
     /**

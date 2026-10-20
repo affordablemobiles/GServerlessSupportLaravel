@@ -19,6 +19,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\OAuth2PasswordAuth
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\OAuth2RefreshTokenAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\PayloadSignatureAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\WsseAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\WsTrustAuthenticator;
 
 class OutboundAuth
 {
@@ -81,9 +82,6 @@ class OutboundAuth
 
     /**
      * Register an outbound authentication configuration scoped to the current request lifecycle.
-     *
-     * Useful in Route Middleware or Base Controllers (e.g. ConfigController) when credentials
-     * depend dynamically on inbound request parameters (themeCode, brand, test/live mode).
      *
      * @param string $pattern URI pattern (e.g. 'api.example.com/*' or 'api.example.com/v1/*')
      */
@@ -322,6 +320,44 @@ class OutboundAuth
         );
     }
 
+    public static function wsTrust(
+        string $stsUrl,
+        string $tokenType,
+        array $claims = [],
+        ?string $stsWsdl = null,
+        string $stsOperation = 'Issue',
+        string $requestType = WsTrustAuthenticator::DEFAULT_REQUEST_TYPE,
+        string $soapAction = WsTrustAuthenticator::DEFAULT_SOAP_ACTION,
+        string $trustNamespace = WsTrustAuthenticator::DEFAULT_TRUST_NS,
+        string $wsseNamespace = WsTrustAuthenticator::DEFAULT_WSSE_NS,
+        null|array|string $cert = null,
+        null|array|string $key = null,
+        ?string $certPassword = null,
+        bool $inMemoryCert = true,
+        array $stsClientOptions = [],
+        int $fallbackTtl = WsTrustAuthenticator::DEFAULT_FALLBACK_TTL,
+        int $bufferSeconds = WsTrustAuthenticator::DEFAULT_BUFFER_SECONDS,
+    ): WsTrustAuthenticator {
+        return new WsTrustAuthenticator(
+            stsUrl: $stsUrl,
+            tokenType: $tokenType,
+            claims: $claims,
+            stsWsdl: $stsWsdl,
+            stsOperation: $stsOperation,
+            requestType: $requestType,
+            soapAction: $soapAction,
+            trustNamespace: $trustNamespace,
+            wsseNamespace: $wsseNamespace,
+            cert: $cert,
+            key: $key,
+            certPassword: $certPassword,
+            inMemoryCert: $inMemoryCert,
+            stsClientOptions: $stsClientOptions,
+            fallbackTtl: $fallbackTtl,
+            bufferSeconds: $bufferSeconds,
+        );
+    }
+
     public static function payloadSignature(
         mixed $key,
         string $headerName = 'X-Signature',
@@ -406,6 +442,14 @@ class OutboundAuth
             $driver = 'oauth1_tba';
         }
 
+        // Auto-detect mTLS configuration arrays without explicit driver
+        if (null === $driver && (isset($config['cert']) || isset($config['certificate']) || isset($config['mtls']))) {
+            $driver = 'mtls';
+            if (isset($config['mtls']) && \is_array($config['mtls'])) {
+                $config = array_merge($config, $config['mtls']);
+            }
+        }
+
         return match ($driver) {
             'google_oidc', 'oidc' => self::oidc(self::resolveCallableOrValue($config['audience'] ?? $config['target_audience'] ?? '')),
             'google_oauth2', 'oauth2' => self::googleOAuth2(),
@@ -475,6 +519,24 @@ class OutboundAuth
                 headerName: (string) ($config['header_name'] ?? 'X-WSSE'),
                 binaryDigest: (bool) ($config['binary_digest'] ?? false),
                 nonceLength: (int) ($config['nonce_length'] ?? 32),
+            ),
+            'ws_trust', 'wstrust', 'sts' => self::wsTrust(
+                stsUrl: (string) ($config['sts_url'] ?? $config['location'] ?? $config['url'] ?? ''),
+                tokenType: (string) ($config['token_type'] ?? ''),
+                claims: (array) ($config['claims'] ?? []),
+                stsWsdl: isset($config['sts_wsdl']) ? (string) $config['sts_wsdl'] : (isset($config['wsdl']) ? (string) $config['wsdl'] : null),
+                stsOperation: (string) ($config['sts_operation'] ?? $config['operation'] ?? 'Issue'),
+                requestType: (string) ($config['request_type'] ?? WsTrustAuthenticator::DEFAULT_REQUEST_TYPE),
+                soapAction: (string) ($config['soap_action'] ?? WsTrustAuthenticator::DEFAULT_SOAP_ACTION),
+                trustNamespace: (string) ($config['trust_namespace'] ?? WsTrustAuthenticator::DEFAULT_TRUST_NS),
+                wsseNamespace: (string) ($config['wsse_namespace'] ?? WsTrustAuthenticator::DEFAULT_WSSE_NS),
+                cert: $config['cert']                  ?? $config['certificate'] ?? null,
+                key: $config['key']                    ?? $config['ssl_key'] ?? $config['private_key'] ?? null,
+                certPassword: $config['cert_password'] ?? $config['passphrase'] ?? null,
+                inMemoryCert: (bool) ($config['in_memory'] ?? $config['in_memory_cert'] ?? true),
+                stsClientOptions: (array) ($config['sts_client_options'] ?? $config['token_client_options'] ?? []),
+                fallbackTtl: (int) ($config['fallback_ttl'] ?? WsTrustAuthenticator::DEFAULT_FALLBACK_TTL),
+                bufferSeconds: (int) ($config['buffer_seconds'] ?? WsTrustAuthenticator::DEFAULT_BUFFER_SECONDS),
             ),
             'payload_signature', 'signature', 'hmac_signature' => self::payloadSignature(
                 key: $config['key'] ?? $config['secret'] ?? '',

@@ -6,8 +6,9 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\JwtSignerInterface;
-use AffordableMobiles\GServerlessSupportLaravel\Support\CertificateMaterializer;
 use Psr\Http\Message\RequestInterface;
 
 class PayloadSignatureAuthenticator implements RequestAuthenticatorInterface
@@ -17,7 +18,7 @@ class PayloadSignatureAuthenticator implements RequestAuthenticatorInterface
      * @param string                    $headerName      Header to store computed signature in
      * @param null|string               $timestampHeader Optional header to store current UNIX timestamp in
      * @param string                    $bodySeparator   Optional separator between timestamp and body (e.g. '|')
-     * @param array<string,string>      $extraHeaders    Additional static headers to inject (e.g. partner IDs)
+     * @param array<string,mixed>       $extraHeaders    Additional static or dynamic headers to inject (e.g. partner IDs)
      * @param string                    $algorithm       Signature algorithm ('sha256', 'sha1', etc.)
      * @param string                    $signatureFormat Signature output format ('base64' or 'hex')
      * @param string                    $signerType      Signer type: 'auto', 'hmac', or 'openssl'
@@ -57,7 +58,9 @@ class PayloadSignatureAuthenticator implements RequestAuthenticatorInterface
         $request = $request->withHeader($this->headerName, $signature);
 
         foreach ($this->extraHeaders as $name => $val) {
-            $request = $request->withHeader($name, $val);
+            if (!$request->hasHeader($name)) {
+                $request = $request->withHeader($name, HeaderValueResolver::resolve($val, $request));
+            }
         }
 
         return $request;

@@ -1,0 +1,476 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
+
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\TokenExchangeException;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
+use GuzzleHttp\Psr7\Utils;
+use Illuminate\Support\Facades\Http;
+use Psr\Http\Message\RequestInterface;
+
+class WsTrustAuthenticator implements RequestAuthenticatorInterface
+{
+    public const DEFAULT_FALLBACK_TTL   = 1800;
+    public const DEFAULT_BUFFER_SECONDS = 60;
+    public const DEFAULT_TRUST_NS       = 'http://docs.oasis-open.org/ws-sx/ws-trust/200512/';
+    public const DEFAULT_REQUEST_TYPE   = 'http://docs.oasis-open.org/ws-sx/ws-trust/200512/Issue';
+    public const DEFAULT_SOAP_ACTION    = 'http://docs.oasis-open.org/ws-sx/ws-trust/200512/RST/Issue';
+    public const DEFAULT_WSSE_NS        = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd';
+
+    /**
+     * @param string              $stsUrl           STS endpoint URL (location)
+     * @param string              $tokenType        TokenType URI
+     * @param array<string,mixed> $claims           Associative array of claims (scalars or callables)
+     * @param null|string         $stsWsdl          Optional local path or URL to the STS WSDL
+     * @param string              $stsOperation     WSDL operation name when stsWsdl is used (default 'Issue')
+     * @param string              $requestType      WS-Trust RequestType URI
+     * @param string              $soapAction       SOAPAction header for WSDL-less STS POST
+     * @param string              $trustNamespace   WS-Trust XML namespace
+     * @param string              $wsseNamespace    WS-Security XML namespace
+     * @param null|array|string   $cert             Optional mTLS client cert (PEM or path)
+     * @param null|array|string   $key              Optional mTLS private key (PEM or path)
+     * @param null|string         $certPassword     Optional certificate passphrase
+     * @param bool                $inMemoryCert     Whether to use in-memory cURL cert blobs (default true)
+     * @param array<string,mixed> $stsClientOptions Additional Guzzle/Http options for STS request
+     * @param int                 $fallbackTtl      Fallback cache TTL in seconds (default 1800)
+     * @param int                 $bufferSeconds    Expiry buffer in seconds (default 60)
+     */
+    public function __construct(
+        protected readonly string $stsUrl,
+        protected readonly string $tokenType,
+        protected readonly array $claims = [],
+        protected readonly ?string $stsWsdl = null,
+        protected readonly string $stsOperation = 'Issue',
+        protected readonly string $requestType = self::DEFAULT_REQUEST_TYPE,
+        protected readonly string $soapAction = self::DEFAULT_SOAP_ACTION,
+        protected readonly string $trustNamespace = self::DEFAULT_TRUST_NS,
+        protected readonly string $wsseNamespace = self::DEFAULT_WSSE_NS,
+        protected readonly null|array|string $cert = null,
+        protected readonly null|array|string $key = null,
+        protected readonly ?string $certPassword = null,
+        protected readonly bool $inMemoryCert = true,
+        protected readonly array $stsClientOptions = [],
+        protected readonly int $fallbackTtl = self::DEFAULT_FALLBACK_TTL,
+        protected readonly int $bufferSeconds = self::DEFAULT_BUFFER_SECONDS,
+    ) {}
+
+    public function authenticate(RequestInterface $request, array &$options = []): RequestInterface
+    {
+        if (null !== $this->cert && '' !== $this->cert) {
+            CertificateMaterializer::bindToRequestOptions(
+                $options,
+                $this->cert,
+                $this->key,
+                $this->certPassword,
+                null,
+                $this->inMemoryCert,
+            );
+        }
+
+        $bodyStream = $request->getBody();
+        $body       = (string) $bodyStream;
+        if ($bodyStream->isSeekable()) {
+            $bodyStream->rewind();
+        }
+
+        // Never authenticate an STS RequestSecurityToken request itself
+        if (str_contains($body, 'RequestSecurityToken')) {
+            return $request;
+        }
+
+        $tokenXml = $this->getSecurityToken($options, $request);
+
+        if ('' !== $body && str_contains($body, 'Envelope')) {
+            $updatedXml = $this->injectSecurityHeaderIntoSoapEnvelope($body, $tokenXml);
+            $stream     = Utils::streamFor($updatedXml);
+            $request    = $request
+                ->withBody($stream)
+                ->withHeader('Content-Length', (string) $stream->getSize())
+            ;
+        }
+
+        return $request;
+    }
+
+    /**
+     * Retrieve (and cache) the WS-Trust security token XML fragment.
+     *
+     * @param array<string,mixed> $options
+     */
+    public function getSecurityToken(array $options = [], ?RequestInterface $request = null): string
+    {
+        return TokenCache::remember(
+            $this->getCacheKey($request),
+            fn (): array => $this->fetchToken($options, $request),
+            $this->fallbackTtl,
+            $this->bufferSeconds,
+        );
+    }
+
+    /**
+     * Invalidate cached WS-Trust security token.
+     */
+    public function invalidateToken(): bool
+    {
+        return TokenCache::forget($this->getCacheKey());
+    }
+
+    protected function getCacheKey(?RequestInterface $request = null): string
+    {
+        return TokenCache::key([
+            'driver'     => 'ws_trust',
+            'sts_url'    => $this->stsUrl,
+            'token_type' => $this->tokenType,
+            'claims'     => $this->resolveClaims($request),
+        ]);
+    }
+
+    /**
+     * Resolve claims, skipping null or empty string values.
+     *
+     * @return array<string,string>
+     */
+    protected function resolveClaims(?RequestInterface $request = null): array
+    {
+        $resolved = [];
+        foreach ($this->claims as $claimKey => $claimVal) {
+            if (null === $claimVal) {
+                continue;
+            }
+            $val = HeaderValueResolver::resolve($claimVal, $request);
+            if ('' !== $val) {
+                $resolved[(string) $claimKey] = $val;
+            }
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * Execute STS Issue request and extract the <wsse:Security> / SAML token XML.
+     *
+     * @param array<string,mixed> $runtimeOptions
+     *
+     * @return array{token: string, expires_in: int}
+     */
+    protected function fetchToken(array $runtimeOptions = [], ?RequestInterface $request = null): array
+    {
+        $resolvedClaims = $this->resolveClaims($request);
+
+        $clientOptions = array_merge([
+            'timeout'         => 15,
+            'connect_timeout' => 5,
+        ], $this->stsClientOptions);
+
+        if (isset($runtimeOptions['proxy']) && !isset($clientOptions['proxy'])) {
+            $clientOptions['proxy'] = $runtimeOptions['proxy'];
+        }
+        if (isset($runtimeOptions['verify']) && !isset($clientOptions['verify'])) {
+            $clientOptions['verify'] = $runtimeOptions['verify'];
+        }
+        if (isset($runtimeOptions['cert']) && !isset($clientOptions['cert'])) {
+            $clientOptions['cert'] = $runtimeOptions['cert'];
+        }
+        if (isset($runtimeOptions['ssl_key']) && !isset($clientOptions['ssl_key'])) {
+            $clientOptions['ssl_key'] = $runtimeOptions['ssl_key'];
+        }
+        if (isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl'])) {
+            $clientOptions['curl'] = array_replace($clientOptions['curl'] ?? [], $runtimeOptions['curl']);
+        }
+
+        if (null !== $this->cert && '' !== $this->cert) {
+            CertificateMaterializer::bindToRequestOptions(
+                $clientOptions,
+                $this->cert,
+                $this->key,
+                $this->certPassword,
+                null,
+                $this->inMemoryCert,
+            );
+        }
+
+        if (!empty($clientOptions['proxy']) && \is_string($clientOptions['proxy']) && !str_contains($clientOptions['proxy'], '://')) {
+            $clientOptions['proxy'] = 'http://'.$clientOptions['proxy'];
+        }
+
+        if (!empty($clientOptions['headers']) && \is_array($clientOptions['headers'])) {
+            $clientOptions['headers'] = HeaderValueResolver::resolveAll($clientOptions['headers'], $request);
+        }
+
+        $clientOptions['_gserverless_auth_applied'] = true;
+
+        $pendingRequest = Http::withOptions($clientOptions);
+
+        $useWsdl = null !== $this->stsWsdl
+            && '' !== $this->stsWsdl
+            && (file_exists($this->stsWsdl) || str_starts_with($this->stsWsdl, 'http://') || str_starts_with($this->stsWsdl, 'https://'));
+
+        if ($useWsdl) {
+            $params              = new \stdClass();
+            $params->RequestType = new \SoapVar($this->requestType, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
+            $params->TokenType   = new \SoapVar($this->tokenType, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
+
+            if (!empty($resolvedClaims)) {
+                $claimsObj = new \stdClass();
+                foreach ($resolvedClaims as $claimKey => $claimVal) {
+                    if ('' !== $claimVal) {
+                        $claimsObj->{$claimKey} = new \SoapVar($claimVal, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
+                    }
+                }
+                $params->Claims = new \SoapVar($claimsObj, SOAP_ENC_OBJECT, '', '', '', $this->trustNamespace);
+            }
+
+            try {
+                $soapClient = $pendingRequest->soap($this->stsWsdl, [
+                    'location'   => $this->stsUrl,
+                    'trace'      => true,
+                    'exceptions' => true,
+                ]);
+                $soapClient->{$this->stsOperation}(new \SoapVar($params, SOAP_ENC_OBJECT));
+                $rawXmlResponse = (string) $soapClient->__getLastResponse();
+            } catch (\Throwable $e) {
+                $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
+
+                throw new TokenExchangeException(
+                    message: \sprintf("[%s] SOAP %s -> STS Token Exchange Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsOperation, $this->stsUrl, $e->getMessage()),
+                    code: (int) $e->getCode(),
+                    previous: $e,
+                    tokenEndpoint: $this->stsUrl,
+                );
+            }
+        } else {
+            $rstXml = $this->buildRstSoapEnvelope($resolvedClaims);
+
+            try {
+                $response = $pendingRequest
+                    ->withHeaders([
+                        'Content-Type' => 'text/xml; charset=utf-8',
+                        'SOAPAction'   => '"'.trim($this->soapAction, '"').'"',
+                    ])
+                    ->withBody($rstXml, 'text/xml; charset=utf-8')
+                    ->post($this->stsUrl)
+                ;
+
+                if ($response->failed()) {
+                    $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
+
+                    throw new TokenExchangeException(
+                        message: \sprintf("[%s] POST -> %d %s\nURL: %s\nResponse summary:\n%s", $host, $response->status(), $response->reason(), $this->stsUrl, substr($response->body(), 0, 250)),
+                        code: $response->status(),
+                        tokenEndpoint: $this->stsUrl,
+                        response: $response->toPsrResponse(),
+                    );
+                }
+
+                $rawXmlResponse = $response->body();
+            } catch (TokenExchangeException $e) {
+                throw $e;
+            } catch (\Throwable $e) {
+                $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
+
+                throw new TokenExchangeException(
+                    message: \sprintf("[%s] POST -> STS Connection Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsUrl, $e->getMessage()),
+                    code: (int) $e->getCode(),
+                    previous: $e,
+                    tokenEndpoint: $this->stsUrl,
+                );
+            }
+        }
+
+        $tokenXml = $this->extractSecurityTokenXml($rawXmlResponse);
+
+        return [
+            'token'      => $tokenXml,
+            'expires_in' => $this->fallbackTtl,
+        ];
+    }
+
+    /**
+     * Build a WSDL-less SOAP 1.1 RequestSecurityToken XML envelope.
+     *
+     * @param array<string,string> $resolvedClaims
+     */
+    protected function buildRstSoapEnvelope(array $resolvedClaims): string
+    {
+        $doc               = new \DOMDocument('1.0', 'UTF-8');
+        $doc->formatOutput = false;
+
+        $soapEnvNs = 'http://schemas.xmlsoap.org/soap/envelope/';
+        $envelope  = $doc->createElementNS($soapEnvNs, 'soapenv:Envelope');
+        $envelope->setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:wst', $this->trustNamespace);
+        $doc->appendChild($envelope);
+
+        $body = $doc->createElementNS($soapEnvNs, 'soapenv:Body');
+        $envelope->appendChild($body);
+
+        $rst = $doc->createElementNS($this->trustNamespace, 'wst:RequestSecurityToken');
+        $body->appendChild($rst);
+
+        $reqType = $doc->createElementNS($this->trustNamespace, 'wst:RequestType');
+        $reqType->appendChild($doc->createTextNode($this->requestType));
+        $rst->appendChild($reqType);
+
+        $tokType = $doc->createElementNS($this->trustNamespace, 'wst:TokenType');
+        $tokType->appendChild($doc->createTextNode($this->tokenType));
+        $rst->appendChild($tokType);
+
+        if (!empty($resolvedClaims)) {
+            $claimsEl = $doc->createElementNS($this->trustNamespace, 'wst:Claims');
+            foreach ($resolvedClaims as $claimKey => $claimVal) {
+                $claimNode = $doc->createElementNS($this->trustNamespace, 'wst:'.$claimKey);
+                $claimNode->appendChild($doc->createTextNode($claimVal));
+                $claimsEl->appendChild($claimNode);
+            }
+            $rst->appendChild($claimsEl);
+        }
+
+        return (string) $doc->saveXML();
+    }
+
+    /**
+     * Extract the security token XML from the STS SOAP response.
+     */
+    protected function extractSecurityTokenXml(string $rawXmlResponse): string
+    {
+        if ('' === trim($rawXmlResponse)) {
+            throw new TokenExchangeException(
+                message: \sprintf('[%s] STS returned empty response body', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
+                tokenEndpoint: $this->stsUrl,
+            );
+        }
+
+        $doc                   = new \DOMDocument();
+        $prevUseInternalErrors = libxml_use_internal_errors(true);
+        $loaded                = $doc->loadXML($rawXmlResponse);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevUseInternalErrors);
+
+        if (!$loaded) {
+            throw new TokenExchangeException(
+                message: \sprintf('[%s] STS returned malformed XML response', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
+                tokenEndpoint: $this->stsUrl,
+            );
+        }
+
+        $xpath = new \DOMXPath($doc);
+
+        $requestedTokenNodes = $xpath->query('//*[local-name()="RequestedSecurityToken"]');
+        if (false !== $requestedTokenNodes && $requestedTokenNodes->length > 0) {
+            $container = $requestedTokenNodes->item(0);
+            if ($container instanceof \DOMNode) {
+                $innerXml = $this->extractInnerElementXml($doc, $container);
+                if ('' !== $innerXml) {
+                    return $innerXml;
+                }
+            }
+        }
+
+        $rstrNodes = $xpath->query('//*[local-name()="RequestSecurityTokenResponse"]');
+        if (false !== $rstrNodes && $rstrNodes->length > 0) {
+            $rstr = $rstrNodes->item(0);
+            if ($rstr instanceof \DOMNode) {
+                $securityNodes = $xpath->query('./*[local-name()="Security"]', $rstr);
+                if (false !== $securityNodes && $securityNodes->length > 0) {
+                    $secNode = $securityNodes->item(0);
+                    if ($secNode instanceof \DOMNode) {
+                        return trim((string) $doc->saveXML($secNode));
+                    }
+                }
+
+                $innerXml = $this->extractInnerElementXml($doc, $rstr);
+                if ('' !== $innerXml) {
+                    return $innerXml;
+                }
+            }
+        }
+
+        throw new TokenExchangeException(
+            message: \sprintf('[%s] STS response did not contain a RequestSecurityTokenResponse or RequestedSecurityToken element', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
+            tokenEndpoint: $this->stsUrl,
+        );
+    }
+
+    /**
+     * Extract inner child element XML from a container DOMNode.
+     */
+    protected function extractInnerElementXml(\DOMDocument $doc, \DOMNode $container): string
+    {
+        $parts = [];
+        foreach ($container->childNodes as $child) {
+            if ($child instanceof \DOMElement) {
+                $parts[] = trim((string) $doc->saveXML($child));
+            }
+        }
+
+        return implode('', $parts);
+    }
+
+    /**
+     * Inject the <wsse:Security> token node into the outgoing SOAP <Header>.
+     */
+    protected function injectSecurityHeaderIntoSoapEnvelope(string $soapEnvelopeXml, string $securityTokenXml): string
+    {
+        if (!str_contains($soapEnvelopeXml, 'Envelope') || str_contains($soapEnvelopeXml, 'RequestSecurityToken')) {
+            return $soapEnvelopeXml;
+        }
+
+        $doc                   = new \DOMDocument();
+        $prevUseInternalErrors = libxml_use_internal_errors(true);
+        $loaded                = $doc->loadXML($soapEnvelopeXml);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevUseInternalErrors);
+
+        if (!$loaded || !$doc->documentElement instanceof \DOMElement) {
+            return $soapEnvelopeXml;
+        }
+
+        $envelope = $doc->documentElement;
+        $xpath    = new \DOMXPath($doc);
+
+        $headerNodes = $xpath->query('./*[local-name()="Header"]', $envelope);
+        $headerNode  = (false !== $headerNodes && $headerNodes->length > 0) ? $headerNodes->item(0) : null;
+
+        if (!$headerNode instanceof \DOMElement) {
+            $prefix     = $envelope->prefix;
+            $headerTag  = (null !== $prefix && '' !== $prefix) ? $prefix.':Header' : 'Header';
+            $headerNode = null !== $envelope->namespaceURI && '' !== $envelope->namespaceURI
+                ? $doc->createElementNS($envelope->namespaceURI, $headerTag)
+                : $doc->createElement($headerTag);
+
+            $bodyNodes = $xpath->query('./*[local-name()="Body"]', $envelope);
+            $bodyNode  = (false !== $bodyNodes && $bodyNodes->length > 0) ? $bodyNodes->item(0) : null;
+
+            if ($bodyNode instanceof \DOMNode) {
+                $envelope->insertBefore($headerNode, $bodyNode);
+            } else {
+                $envelope->appendChild($headerNode);
+            }
+        }
+
+        $tokenDoc              = new \DOMDocument();
+        $prevUseInternalErrors = libxml_use_internal_errors(true);
+        $tokenLoaded           = $tokenDoc->loadXML($securityTokenXml);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevUseInternalErrors);
+
+        if ($tokenLoaded && $tokenDoc->documentElement instanceof \DOMElement) {
+            $tokenRoot = $tokenDoc->documentElement;
+            if ('Security' === $tokenRoot->localName) {
+                $imported = $doc->importNode($tokenRoot, true);
+                $headerNode->appendChild($imported);
+            } else {
+                $securityEl = $doc->createElementNS($this->wsseNamespace, 'wsse:Security');
+                $imported   = $doc->importNode($tokenRoot, true);
+                $securityEl->appendChild($imported);
+                $headerNode->appendChild($securityEl);
+            }
+        }
+
+        return (string) $doc->saveXML();
+    }
+}

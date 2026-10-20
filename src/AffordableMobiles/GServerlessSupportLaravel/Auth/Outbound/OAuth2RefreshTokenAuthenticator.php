@@ -9,14 +9,14 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
 class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 {
     /**
-     * @param mixed                $refreshToken         Refresh token string, invokable class string, or callable
-     * @param null|string          $scope                Optional scope
-     * @param string               $authMethod           Authentication method: 'client_secret_basic' or 'client_secret_post'
-     * @param mixed                $onTokenRefreshed     Callback, invokable class string, or [Class, method]
-     * @param array<string,mixed>  $extraTokenParams     Additional parameters for token request
-     * @param array<string,string> $extraResourceHeaders Additional headers for resource request
-     * @param array<string,mixed>  $tokenClientOptions   Custom Guzzle options for token endpoint (proxy, verify, etc.)
-     * @param string               $tokenResponseKey     JSON key or dot-notation path to extract token from (default 'access_token')
+     * @param mixed               $refreshToken         Refresh token string, invokable class string, or callable
+     * @param null|string         $scope                Optional scope
+     * @param string              $authMethod           Authentication method: 'client_secret_basic' or 'client_secret_post'
+     * @param mixed               $onTokenRefreshed     Callback, invokable class string, or [Class, method]
+     * @param array<string,mixed> $extraTokenParams     Additional parameters for token request
+     * @param array<string,mixed> $extraResourceHeaders Additional headers for resource request
+     * @param array<string,mixed> $tokenClientOptions   Custom Guzzle options for token endpoint (proxy, verify, etc.)
+     * @param string              $tokenResponseKey     JSON key or dot-notation path to extract token from (default 'access_token')
      */
     public function __construct(
         string $tokenUrl,

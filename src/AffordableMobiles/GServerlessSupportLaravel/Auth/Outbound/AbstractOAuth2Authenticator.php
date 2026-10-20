@@ -8,6 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthentica
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\InvalidClientCredentialsException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\TokenExchangeException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Psr7\Message;
@@ -24,12 +25,12 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
     public const DEFAULT_BUFFER_SECONDS = 120;
 
     /**
-     * @param string               $tokenUrl             OAuth 2.0 token endpoint URL
-     * @param string               $headerName           Header to inject token into (default 'Authorization')
-     * @param string               $tokenType            Token prefix (default 'Bearer')
-     * @param array<string,string> $extraResourceHeaders Extra headers to inject on authenticated resource requests
-     * @param array<string,mixed>  $tokenClientOptions   Options for internal token endpoint Guzzle client (proxy, verify, headers)
-     * @param string               $tokenResponseKey     JSON key or dot-notation path to extract token from response
+     * @param string              $tokenUrl             OAuth 2.0 token endpoint URL
+     * @param string              $headerName           Header to inject token into (default 'Authorization')
+     * @param string              $tokenType            Token prefix (default 'Bearer')
+     * @param array<string,mixed> $extraResourceHeaders Extra headers to inject on authenticated resource requests
+     * @param array<string,mixed> $tokenClientOptions   Options for internal token endpoint Guzzle client (proxy, verify, headers)
+     * @param string              $tokenResponseKey     JSON key or dot-notation path to extract token from response
      */
     public function __construct(
         protected readonly string $tokenUrl,
@@ -55,7 +56,9 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         $request   = $request->withHeader($this->headerName, $authValue);
 
         foreach ($this->extraResourceHeaders as $name => $value) {
-            $request = $request->withHeader($name, $value);
+            if (!$request->hasHeader($name)) {
+                $request = $request->withHeader($name, HeaderValueResolver::resolve($value, $request));
+            }
         }
 
         return $request;
@@ -121,6 +124,14 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
 
         if (!empty($clientConfig['proxy']) && \is_string($clientConfig['proxy']) && !str_contains($clientConfig['proxy'], '://')) {
             $clientConfig['proxy'] = 'http://'.$clientConfig['proxy'];
+        }
+
+        if (!empty($clientConfig['headers']) && \is_array($clientConfig['headers'])) {
+            $clientConfig['headers'] = HeaderValueResolver::resolveAll($clientConfig['headers']);
+        }
+
+        if (!empty($requestOptions['headers']) && \is_array($requestOptions['headers'])) {
+            $requestOptions['headers'] = HeaderValueResolver::resolveAll($requestOptions['headers']);
         }
 
         $http = class_exists(Http::class) && null !== Facade::getFacadeApplication()

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
-use AffordableMobiles\GServerlessSupportLaravel\Support\CertificateMaterializer;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use Psr\Http\Message\RequestInterface;
 
 class MtlsAuthenticator implements RequestAuthenticatorInterface

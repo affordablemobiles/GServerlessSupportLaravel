@@ -7,7 +7,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\ConfigurationException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
-use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\IamSigner;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\IAMSigner;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\JwtSignerInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\KmsSigner;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\OpenSslSigner;
@@ -27,7 +27,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
      * @param null|string                    $scope                Optional scope
      * @param bool                           $includeJti           Whether to automatically generate and include jti claim
      * @param array<string,mixed>            $extraTokenParams     Additional token request parameters
-     * @param array<string,string>           $extraResourceHeaders Additional headers for resource request
+     * @param array<string,mixed>            $extraResourceHeaders Additional headers for resource request
      * @param array<string,mixed>            $tokenClientOptions   Custom Guzzle options for token endpoint (proxy, verify, etc.)
      * @param string                         $tokenResponseKey     JSON key to extract token from (default 'access_token')
      */
@@ -158,7 +158,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
 
         $signature = $this->signer->sign($signingInput);
 
-        // If the signer auto-discovered or rotated its keyId during sign() (e.g. IamSigner on cold start or key rotation)
+        // If the signer auto-discovered or rotated its keyId during sign() (e.g. IAMSigner on cold start or key rotation)
         if ($this->signer->getKid() !== $kidBefore) {
             $header['kid'] = $this->signer->getKid();
             $signingInput  = self::base64UrlEncode((string) json_encode($header, JSON_UNESCAPED_SLASHES))
@@ -197,7 +197,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
             }
 
             return match ($typeLower) {
-                'iam', 'gcp_iam' => new IamSigner(
+                'iam', 'gcp_iam' => new IAMSigner(
                     serviceAccountEmail: (string) ($signer['service_account'] ?? $signer['email'] ?? ''),
                     kid: isset($signer['kid']) ? (string) $signer['kid'] : null,
                 ),

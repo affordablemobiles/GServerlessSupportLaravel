@@ -35,7 +35,7 @@ class ChainAuthenticator implements RequestAuthenticatorInterface
         $invalidated = false;
 
         foreach ($this->authenticators as $authenticator) {
-            if ($authenticator instanceof AbstractOAuth2Authenticator) {
+            if ($authenticator instanceof AbstractOAuth2Authenticator || $authenticator instanceof WsTrustAuthenticator) {
                 if ($authenticator->invalidateToken()) {
                     $invalidated = true;
                 }
@@ -50,12 +50,12 @@ class ChainAuthenticator implements RequestAuthenticatorInterface
     }
 
     /**
-     * Check if any child authenticator is an OAuth2 authenticator supporting token invalidation.
+     * Check if any child authenticator is an OAuth2 or WS-Trust authenticator supporting token invalidation.
      */
     public function hasOAuth2Authenticator(): bool
     {
         foreach ($this->authenticators as $authenticator) {
-            if ($authenticator instanceof AbstractOAuth2Authenticator) {
+            if ($authenticator instanceof AbstractOAuth2Authenticator || $authenticator instanceof WsTrustAuthenticator) {
                 return true;
             }
 

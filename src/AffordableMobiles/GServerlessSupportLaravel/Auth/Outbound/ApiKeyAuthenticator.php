@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\RequestInterface;
@@ -12,11 +13,11 @@ use Psr\Http\Message\RequestInterface;
 class ApiKeyAuthenticator implements RequestAuthenticatorInterface
 {
     /**
-     * @param string               $key          API key value
-     * @param string               $name         Header name, query parameter name, or body parameter name
-     * @param string               $in           Location: 'header', 'query', or 'form_params' / 'body'
-     * @param null|string          $prefix       Optional prefix for header (e.g. 'Bearer', 'Token')
-     * @param array<string,string> $extraHeaders Additional static headers to inject
+     * @param string              $key          API key value
+     * @param string              $name         Header name, query parameter name, or body parameter name
+     * @param string              $in           Location: 'header', 'query', or 'form_params' / 'body'
+     * @param null|string         $prefix       Optional prefix for header (e.g. 'Bearer', 'Token')
+     * @param array<string,mixed> $extraHeaders Additional static or dynamic headers to inject
      */
     public function __construct(
         protected readonly string $key,
@@ -59,7 +60,9 @@ class ApiKeyAuthenticator implements RequestAuthenticatorInterface
         }
 
         foreach ($this->extraHeaders as $headerKey => $headerVal) {
-            $request = $request->withHeader($headerKey, $headerVal);
+            if (!$request->hasHeader($headerKey)) {
+                $request = $request->withHeader($headerKey, HeaderValueResolver::resolve($headerVal, $request));
+            }
         }
 
         return $request;

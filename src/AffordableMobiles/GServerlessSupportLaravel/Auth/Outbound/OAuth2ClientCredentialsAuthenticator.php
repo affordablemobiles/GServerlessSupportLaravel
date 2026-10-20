@@ -9,16 +9,16 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
 class OAuth2ClientCredentialsAuthenticator extends AbstractOAuth2Authenticator
 {
     /**
-     * @param string               $tokenUrl             Token endpoint URL
-     * @param string               $clientId             OAuth client ID
-     * @param string               $clientSecret         OAuth client secret
-     * @param null|string          $scope                Optional scope
-     * @param null|string          $audience             Optional audience
-     * @param string               $authMethod           Authentication method: 'client_secret_basic', 'client_secret_post', 'client_secret_json', or 'client_secret_query'
-     * @param array<string,mixed>  $extraTokenParams     Additional parameters to include in token request
-     * @param array<string,string> $extraResourceHeaders Additional headers to include in resource request
-     * @param array<string,mixed>  $tokenClientOptions   Custom Guzzle options for token endpoint (proxy, verify, etc.)
-     * @param string               $tokenResponseKey     JSON key or dot-notation path to extract token from (default 'access_token')
+     * @param string              $tokenUrl             Token endpoint URL
+     * @param string              $clientId             OAuth client ID
+     * @param string              $clientSecret         OAuth client secret
+     * @param null|string         $scope                Optional scope
+     * @param null|string         $audience             Optional audience
+     * @param string              $authMethod           Authentication method: 'client_secret_basic', 'client_secret_post', 'client_secret_json', or 'client_secret_query'
+     * @param array<string,mixed> $extraTokenParams     Additional parameters to include in token request
+     * @param array<string,mixed> $extraResourceHeaders Additional headers to include in resource request
+     * @param array<string,mixed> $tokenClientOptions   Custom Guzzle options for token endpoint (proxy, verify, etc.)
+     * @param string              $tokenResponseKey     JSON key or dot-notation path to extract token from (default 'access_token')
      */
     public function __construct(
         string $tokenUrl,

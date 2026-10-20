@@ -41,8 +41,8 @@ final class GuzzleRetryMiddlewareTest extends TestCase
 
         // Simulate nested invocation (e.g. Http::globalMiddleware + INJECT_GUZZLE_MIDDLEWARE)
         $factory = GuzzleRetryMiddleware::factory([
-            'max_retry_attempts'       => 2,
-            'default_retry_multiplier' => 0.0,
+            'max_retry_attempts' => 2,
+            'sleep_function'     => static function (int $us): void {},
         ]);
         $inner = $factory($baseHandler);
         $outer = $factory($inner);

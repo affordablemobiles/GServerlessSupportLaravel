@@ -4,8 +4,16 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Tests\Unit\Auth\Outbound;
 
-use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\AbstractOAuth2Authenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\OAuth2ClientCredentialsAuthenticator;
+use GuzzleHttp\Psr7\Request;
+use Illuminate\Cache\CacheManager;
+use Illuminate\Config\Repository;
+use Illuminate\Container\Container;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\RequestInterface;
 
 /**
  * @internal
@@ -14,81 +22,86 @@ use PHPUnit\Framework\TestCase;
  */
 final class OAuth2ProxyNormalizationTest extends TestCase
 {
-    public function testExecuteTokenRequestNormalizesBareProxy(): void
+    private Container $app;
+    private Factory $httpFactory;
+
+    protected function setUp(): void
     {
-        $authenticator = new class extends AbstractOAuth2Authenticator {
-            public function __construct()
-            {
-                parent::__construct('https://auth.example.com/oauth/token', 'client_id_1', tokenClientOptions: [
-                    'proxy' => '172.20.250.10:3128',
-                ]);
-            }
+        parent::setUp();
 
-            public function testExecuteTokenRequest(array $requestOptions, array $runtimeOptions = []): array
-            {
-                // Reflection to test clientConfig proxy normalization without making network calls
-                $method = new \ReflectionMethod(AbstractOAuth2Authenticator::class, 'executeTokenRequest');
-                $method->setAccessible(true);
+        Facade::clearResolvedInstances();
 
-                // Call with empty request options
-                return $method->invoke($this, $requestOptions, $runtimeOptions);
-            }
+        $this->app = new Container();
+        Container::setInstance($this->app);
+        Facade::setFacadeApplication($this->app);
 
-            protected function getCacheKey(): string
-            {
-                return 'test_key';
-            }
+        $this->httpFactory = new Factory();
+        $this->app->singleton('http.client.factory', fn () => $this->httpFactory);
+        $this->app->alias('http.client.factory', Factory::class);
 
-            protected function fetchToken(array $options = []): array
-            {
-                return ['token' => 'mock', 'expires_in' => 3600];
-            }
-        };
+        $this->app->singleton('cache', fn () => new CacheManager($this->app));
+        $this->app->singleton('config', static fn () => new Repository([
+            'cache' => [
+                'default' => 'array',
+                'stores'  => ['array' => ['driver' => 'array']],
+            ],
+        ]));
+    }
 
-        // We can inspect the clientConfig property before GuzzleClient is created via reflection
-        $reflection = new \ReflectionClass(AbstractOAuth2Authenticator::class);
-        $method     = $reflection->getMethod('executeTokenRequest');
-        $method->setAccessible(true);
+    public function testExecuteTokenRequestNormalizesBareProxyInProductionPath(): void
+    {
+        $capturedProxyOptions = [];
 
-        // Verify that passing runtimeOptions with bare proxy is normalized
-        $authenticator2 = new class extends AbstractOAuth2Authenticator {
-            public function __construct()
-            {
-                parent::__construct('https://auth.example.com/oauth/token', 'client_id_2');
-            }
+        Http::globalMiddleware(static function (callable $handler) use (&$capturedProxyOptions): callable {
+            return static function (RequestInterface $request, array $options) use ($handler, &$capturedProxyOptions) {
+                $capturedProxyOptions[] = $options['proxy'] ?? null;
 
-            protected function getCacheKey(): string
-            {
-                return 'test_key_2';
-            }
+                return $handler($request, $options);
+            };
+        });
 
-            public function getNormalizedProxy(array $runtimeOptions): ?string
-            {
-                $clientConfig = array_merge([
-                    'timeout'         => 10,
-                    'connect_timeout' => 5,
-                    'http_errors'     => true,
-                ], $this->tokenClientOptions);
+        Http::fake([
+            'https://auth.example.com/oauth/token' => Http::response([
+                'access_token' => 'proxied-token',
+                'expires_in'   => 3600,
+            ], 200),
+        ]);
 
-                if (isset($runtimeOptions['proxy']) && !isset($clientConfig['proxy'])) {
-                    $clientConfig['proxy'] = $runtimeOptions['proxy'];
-                }
+        // 1. Bare host:port in tokenClientOptions is normalized to http://host:port
+        $auth1 = new OAuth2ClientCredentialsAuthenticator(
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            clientId: 'client-1',
+            clientSecret: 'secret-1',
+            tokenClientOptions: [
+                'proxy' => '172.20.250.10:3128',
+            ],
+        );
+        $auth1->authenticate(new Request('GET', 'https://api.example.com/one'));
 
-                if (!empty($clientConfig['proxy']) && \is_string($clientConfig['proxy']) && !str_contains($clientConfig['proxy'], '://')) {
-                    $clientConfig['proxy'] = 'http://'.$clientConfig['proxy'];
-                }
+        // 2. Bare host:port inherited from runtimeOptions is normalized to http://host:port
+        $auth2 = new OAuth2ClientCredentialsAuthenticator(
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            clientId: 'client-2',
+            clientSecret: 'secret-2',
+        );
+        $runtimeOpts = ['proxy' => '172.20.250.11:3128'];
+        $auth2->authenticate(new Request('GET', 'https://api.example.com/two'), $runtimeOpts);
 
-                return $clientConfig['proxy'] ?? null;
-            }
+        // 3. Explicit socks5:// scheme is preserved
+        $auth3 = new OAuth2ClientCredentialsAuthenticator(
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            clientId: 'client-3',
+            clientSecret: 'secret-3',
+            tokenClientOptions: [
+                'proxy' => 'socks5://172.20.250.12:1080',
+            ],
+        );
+        $auth3->authenticate(new Request('GET', 'https://api.example.com/three'));
 
-            protected function fetchToken(array $options = []): array
-            {
-                return ['token' => 'mock', 'expires_in' => 3600];
-            }
-        };
-
-        self::assertSame('http://172.20.250.10:3128', $authenticator2->getNormalizedProxy(['proxy' => '172.20.250.10:3128']));
-        self::assertSame('http://172.20.250.10:3128', $authenticator2->getNormalizedProxy(['proxy' => 'http://172.20.250.10:3128']));
-        self::assertSame('socks5://172.20.250.10:1080', $authenticator2->getNormalizedProxy(['proxy' => 'socks5://172.20.250.10:1080']));
+        self::assertSame([
+            'http://172.20.250.10:3128',
+            'http://172.20.250.11:3128',
+            'socks5://172.20.250.12:1080',
+        ], $capturedProxyOptions);
     }
 }

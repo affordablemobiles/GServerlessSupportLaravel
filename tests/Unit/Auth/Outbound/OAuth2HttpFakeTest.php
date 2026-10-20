@@ -44,12 +44,12 @@ final class OAuth2HttpFakeTest extends TestCase
         Container::setInstance($this->app);
         Facade::setFacadeApplication($this->app);
 
-        $this->httpFactory = new Factory();
-        $this->app->singleton('http.client.factory', fn () => $this->httpFactory);
-        $this->app->alias('http.client.factory', Factory::class);
-
         $this->events = new Dispatcher($this->app);
         $this->app->singleton('events', fn () => $this->events);
+
+        $this->httpFactory = new Factory($this->events);
+        $this->app->singleton('http.client.factory', fn () => $this->httpFactory);
+        $this->app->alias('http.client.factory', Factory::class);
 
         $this->app->singleton('cache', fn () => new CacheManager($this->app));
         $this->app->singleton('config', static fn () => new Repository([
@@ -67,25 +67,35 @@ final class OAuth2HttpFakeTest extends TestCase
         ]));
     }
 
-    public function testHttpFakeInterceptsTokenRequestAutomatically(): void
+    public function testHttpFakeInterceptsTokenRequestAutomaticallyAndSendsFormUrlEncodedContentType(): void
     {
+        $capturedContentType = null;
+        $capturedAuthHeader  = null;
+
         Http::fake([
-            'https://auth.example.com/oauth/token' => Http::response([
-                'access_token' => 'faked_token_abc_123',
-                'expires_in'   => 3600,
-            ], 200),
+            'https://auth.example.com/oauth/token' => static function (LaravelRequest $request) use (&$capturedContentType, &$capturedAuthHeader) {
+                $capturedContentType = $request->header('Content-Type')[0]  ?? null;
+                $capturedAuthHeader  = $request->header('Authorization')[0] ?? null;
+
+                return Http::response([
+                    'access_token' => 'faked_token_abc_123',
+                    'expires_in'   => 3600,
+                ], 200);
+            },
         ]);
 
         $authenticator = new OAuth2ClientCredentialsAuthenticator(
             tokenUrl: 'https://auth.example.com/oauth/token',
-            clientId: 'client_id_val',
-            clientSecret: 'secret_val',
+            clientId: 'client:id+val',
+            clientSecret: 'secret:val+1',
         );
 
         $request       = new Request('GET', 'https://api.example.com/orders');
         $authenticated = $authenticator->authenticate($request);
 
         self::assertSame('Bearer faked_token_abc_123', $authenticated->getHeaderLine('Authorization'));
+        self::assertSame('application/x-www-form-urlencoded', $capturedContentType);
+        self::assertSame('Basic '.base64_encode(urlencode('client:id+val').':'.urlencode('secret:val+1')), $capturedAuthHeader);
     }
 
     public function testHttpFake401ThrowsInvalidClientCredentialsException(): void
@@ -199,7 +209,7 @@ final class OAuth2HttpFakeTest extends TestCase
         self::assertSame('preconfigured-kid', $explicitSigner->getKid());
     }
 
-    public function testAutomatic401TokenRefreshRetryProducesZeroTelemetryExceptionsWhenRetrySucceeds(): void
+    public function testAutomatic401TokenRefreshRetryProducesZeroTelemetryExceptionsWhenRetrySucceedsAndReportsTerminal401(): void
     {
         $this->app->singleton('config', static fn () => new Repository([
             'cache' => [
@@ -254,9 +264,13 @@ final class OAuth2HttpFakeTest extends TestCase
                 ++$tokenAttempt;
 
                 return Http::response([
-                    'access_token' => 1 === $tokenAttempt ? 'stale-token' : 'fresh-token',
+                    'access_token' => 'token-attempt-'.$tokenAttempt,
                     'expires_in'   => 3600,
                 ], 200);
+            }
+
+            if (str_contains($request->url(), '/always-unauthorized')) {
+                return Http::response(['error' => 'still_revoked'], 401);
             }
 
             ++$resourceAttempt;
@@ -273,16 +287,28 @@ final class OAuth2HttpFakeTest extends TestCase
             clientSecret: 'secret-1',
         );
 
+        // 1. 401 on attempt 1 -> 200 on retry produces ZERO telemetry reports
         $response = Http::withOutboundAuth($auth)->get('https://api.example.com/resource');
 
         self::assertSame(200, $response->status());
         self::assertSame(2, $tokenAttempt);
         self::assertSame(2, $resourceAttempt);
 
-        $upstream401s = array_filter(
+        $upstream401s = array_values(array_filter(
             $reportedExceptions,
             static fn (\Throwable $e): bool => $e instanceof UpstreamClientException
-        );
+        ));
         self::assertCount(0, $upstream401s);
+
+        // 2. Control check: terminal 401 (both attempt 1 and retry return 401) DOES report UpstreamClientException
+        $failedResponse = Http::withOutboundAuth($auth)->get('https://api.example.com/always-unauthorized');
+        self::assertSame(401, $failedResponse->status());
+
+        $terminal401s = array_values(array_filter(
+            $reportedExceptions,
+            static fn (\Throwable $e): bool => $e instanceof UpstreamClientException
+        ));
+        self::assertCount(1, $terminal401s);
+        self::assertSame(401, $terminal401s[0]->getStatus());
     }
 }

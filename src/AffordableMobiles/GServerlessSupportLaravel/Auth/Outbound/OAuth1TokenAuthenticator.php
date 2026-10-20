@@ -58,7 +58,8 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
         if ('' !== $query) {
             foreach ($this->parseRawParameterPairs($query, true) as [$k, $v]) {
                 $encodedPairs[] = [rawurlencode($k), rawurlencode($v)];
-            }\n        }
+            }
+        }
 
         // Include form-urlencoded body params if applicable
         $contentType = $request->getHeaderLine('Content-Type');

@@ -52,8 +52,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         protected readonly string $soapAction = self::DEFAULT_SOAP_ACTION,
         protected readonly string $trustNamespace = self::DEFAULT_TRUST_NS,
         protected readonly string $wsseNamespace = self::DEFAULT_WSSE_NS,
-        protected readonly null|array|string $cert = null,
-        protected readonly null|array|string $key = null,
+        protected readonly array|string|null $cert = null,
+        protected readonly array|string|null $key = null,
         protected readonly ?string $certPassword = null,
         protected readonly bool $inMemoryCert = true,
         protected readonly array $stsClientOptions = [],
@@ -243,7 +243,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $pendingRequest = Http::withOptions($clientOptions);
 
         $useWsdl = null !== $this->stsWsdl
-            && '' !== $this->stsWsdl
+            && ''       !== $this->stsWsdl
             && (file_exists($this->stsWsdl) || str_starts_with($this->stsWsdl, 'http://') || str_starts_with($this->stsWsdl, 'https://'));
 
         if ($useWsdl) {

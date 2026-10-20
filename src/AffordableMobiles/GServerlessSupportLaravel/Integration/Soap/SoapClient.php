@@ -55,8 +55,8 @@ class SoapClient extends \SoapClient
      */
     protected ?array $clientCert = null;
 
-    protected null|float|int $timeout        = null;
-    protected null|float|int $connectTimeout = null;
+    protected float|int|null $timeout        = null;
+    protected float|int|null $connectTimeout = null;
 
     protected ?PendingRequest $pendingRequest = null;
 
@@ -327,7 +327,7 @@ class SoapClient extends \SoapClient
      */
     public function withClientCert(
         array|string $cert,
-        null|array|string $key = null,
+        array|string|null $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,

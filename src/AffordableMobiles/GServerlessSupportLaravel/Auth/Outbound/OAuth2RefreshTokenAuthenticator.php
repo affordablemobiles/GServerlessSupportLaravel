@@ -51,7 +51,7 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 
     protected function getCacheKey(): string
     {
-        $resolved                     = $this->resolveCurrentRefreshToken();
+        $resolved                       = $this->resolveCurrentRefreshToken();
         $this->lastResolvedRefreshToken = $resolved;
 
         return TokenCache::key([

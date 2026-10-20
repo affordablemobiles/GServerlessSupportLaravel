@@ -229,7 +229,7 @@ class OutboundAuth
         mixed $signer,
         array $claims,
         string $grantType = 'client_credentials',
-        null|array|string $basicAuth = null,
+        array|string|null $basicAuth = null,
         ?string $scope = null,
         bool $includeJti = true,
         array $extraTokenParams = [],
@@ -332,8 +332,8 @@ class OutboundAuth
         string $soapAction = WsTrustAuthenticator::DEFAULT_SOAP_ACTION,
         string $trustNamespace = WsTrustAuthenticator::DEFAULT_TRUST_NS,
         string $wsseNamespace = WsTrustAuthenticator::DEFAULT_WSSE_NS,
-        null|array|string $cert = null,
-        null|array|string $key = null,
+        array|string|null $cert = null,
+        array|string|null $key = null,
         ?string $certPassword = null,
         bool $inMemoryCert = true,
         array $stsClientOptions = [],
@@ -384,7 +384,7 @@ class OutboundAuth
 
     public static function mtls(
         array|string $cert,
-        null|array|string $key = null,
+        array|string|null $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,
@@ -453,8 +453,8 @@ class OutboundAuth
         }
 
         return match ($driver) {
-            'google_oidc', 'oidc' => self::oidc(self::resolveCallableOrValue($config['audience'] ?? $config['target_audience'] ?? '')),
-            'google_oauth2', 'oauth2' => self::googleOAuth2(),
+            'google_oidc', 'oidc'                             => self::oidc(self::resolveCallableOrValue($config['audience'] ?? $config['target_audience'] ?? '')),
+            'google_oauth2', 'oauth2'                         => self::googleOAuth2(),
             'oauth2_client_credentials', 'client_credentials' => self::clientCredentials(
                 ...self::commonOAuth2Args($config),
                 tokenUrl: (string) ($config['token_url'] ?? $config['url'] ?? ''),

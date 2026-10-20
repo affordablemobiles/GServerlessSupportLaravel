@@ -314,6 +314,7 @@ class AuthTokenMiddleware
         $depth = 0;
         while (\is_string($value) && str_starts_with($value, 'config:') && $depth < 5) {
             ++$depth;
+
             try {
                 $value = config(substr($value, 7));
             } catch (\Throwable) {

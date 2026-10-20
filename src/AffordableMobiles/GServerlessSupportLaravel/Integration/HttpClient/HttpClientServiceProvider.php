@@ -111,7 +111,7 @@ class HttpClientServiceProvider extends ServiceProvider
         });
 
         // 6. Register withClientCert macro for mTLS on PendingRequest and Http facade
-        PendingRequest::macro('withClientCert', function (array|string $cert, null|array|string $key = null, ?string $certPassword = null, ?string $keyPassword = null, bool $inMemory = true) {
+        PendingRequest::macro('withClientCert', function (array|string $cert, array|string|null $key = null, ?string $certPassword = null, ?string $keyPassword = null, bool $inMemory = true) {
             /** @var PendingRequest $this */
             $options = [];
 

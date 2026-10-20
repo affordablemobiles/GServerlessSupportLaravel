@@ -73,7 +73,7 @@ class GuzzleRetryMiddleware
         // Date format
         'retry_after_date_format' => self::DATE_FORMAT,
 
-        //Function to use instead of usleep
+        // Function to use instead of usleep
         'sleep_function' => 'usleep',
     ];
 
@@ -85,7 +85,6 @@ class GuzzleRetryMiddleware
     /**
      *GuzzleRetryMiddleware constructor.
      *
-     * @param callable            $nextHandler
      * @param array<string,mixed> $defaultOptions
      */
     final public function __construct(callable $nextHandler, array $defaultOptions = [])
@@ -174,7 +173,7 @@ class GuzzleRetryMiddleware
                 if ($this->shouldRetryHttpResponse($options, $request, $reason->getResponse())) {
                     return $this->doRetry($request, $options, $reason->getResponse());
                 }
-                // If this was a connection exception, test to see if we should retry based on connect timeout rules
+            // If this was a connection exception, test to see if we should retry based on connect timeout rules
             } elseif ($reason instanceof ConnectException) {
                 // If was another type of exception, test if we should retry based on timeout rules
                 if ($this->shouldRetryConnectException($options, $request, $reason)) {

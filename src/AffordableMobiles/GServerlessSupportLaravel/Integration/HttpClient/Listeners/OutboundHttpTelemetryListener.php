@@ -29,6 +29,8 @@ class OutboundHttpTelemetryListener
         429, // Too Many Requests / Rate Limited
     ];
 
+    protected readonly ConfigRepository $config;
+
     /**
      * Tracks reported Throwable / PSR-7 ResponseInterface instances so wrapper deduplication
      * only suppresses domain exceptions whose underlying failure was actually reported.
@@ -36,8 +38,6 @@ class OutboundHttpTelemetryListener
      * @var null|\WeakMap<object,bool>
      */
     private static ?\WeakMap $reportedItems = null;
-
-    protected readonly ConfigRepository $config;
 
     public function __construct(?ConfigRepository $config = null)
     {

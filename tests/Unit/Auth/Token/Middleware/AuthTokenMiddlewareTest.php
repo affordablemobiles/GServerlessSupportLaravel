@@ -176,7 +176,7 @@ final class AuthTokenMiddlewareTest extends TestCase
         ]));
 
         $reported = [];
-        $app->singleton(ExceptionHandler::class, function () use (&$reported) {
+        $app->singleton(ExceptionHandler::class, static function () use (&$reported) {
             return new class($reported) implements ExceptionHandler {
                 public function __construct(private array &$reported) {}
 

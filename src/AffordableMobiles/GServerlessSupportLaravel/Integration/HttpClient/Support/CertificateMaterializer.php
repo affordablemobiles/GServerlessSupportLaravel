@@ -43,7 +43,7 @@ class CertificateMaterializer
     public static function bindToRequestOptions(
         array &$options,
         array|string $cert,
-        null|array|string $key = null,
+        array|string|null $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,
@@ -62,7 +62,7 @@ class CertificateMaterializer
         $keyStr  = null !== $key ? (string) $key : null;
 
         $keyCanUseBlob = null === $keyStr
-            || '' === $keyStr
+            || ''             === $keyStr
             || (self::isPem($keyStr) && \defined('CURLOPT_SSLKEY_BLOB'));
 
         // 1. In-Memory cURL Blob binding (Preferred when all provided credentials are PEM strings)

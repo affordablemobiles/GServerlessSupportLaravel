@@ -19,7 +19,7 @@ class MtlsAuthenticator implements RequestAuthenticatorInterface
      */
     public function __construct(
         protected readonly array|string $cert,
-        protected readonly null|array|string $key = null,
+        protected readonly array|string|null $key = null,
         protected readonly ?string $certPassword = null,
         protected readonly ?string $keyPassword = null,
         protected readonly bool $inMemory = true,

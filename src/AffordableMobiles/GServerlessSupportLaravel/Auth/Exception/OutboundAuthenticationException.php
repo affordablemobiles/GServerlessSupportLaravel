@@ -14,7 +14,7 @@ class OutboundAuthenticationException extends \RuntimeException
         int $code = 0,
         ?\Throwable $previous = null,
         protected readonly ?string $driver = null,
-        protected readonly null|string|UriInterface $targetUri = null,
+        protected readonly string|UriInterface|null $targetUri = null,
         protected readonly ?string $tokenEndpoint = null,
         protected readonly ?ResponseInterface $response = null,
     ) {

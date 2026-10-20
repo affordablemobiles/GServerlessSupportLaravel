@@ -36,7 +36,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
         mixed $signer,
         protected readonly array $claims,
         protected readonly string $grantType = 'client_credentials',
-        protected readonly null|array|string $basicAuth = null,
+        protected readonly array|string|null $basicAuth = null,
         protected readonly ?string $scope = null,
         protected readonly bool $includeJti = true,
         protected readonly array $extraTokenParams = [],

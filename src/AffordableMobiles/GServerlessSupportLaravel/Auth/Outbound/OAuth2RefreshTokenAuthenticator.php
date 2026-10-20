@@ -8,6 +8,8 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
 
 class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 {
+    protected ?string $lastResolvedRefreshToken = null;
+
     /**
      * @param mixed               $refreshToken         Refresh token string, invokable class string, or callable
      * @param null|string         $scope                Optional scope
@@ -49,11 +51,14 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 
     protected function getCacheKey(): string
     {
+        $resolved                     = $this->resolveCurrentRefreshToken();
+        $this->lastResolvedRefreshToken = $resolved;
+
         return TokenCache::key([
             'driver'             => 'refresh_token',
             'token_url'          => $this->tokenUrl,
             'client_id'          => $this->clientId,
-            'refresh_token_hash' => $this->resolveRefreshTokenIdentity(),
+            'refresh_token_hash' => hash('sha256', $resolved),
             'scope'              => $this->scope ?? '',
             'extra_token_params' => $this->extraTokenParams,
         ]);
@@ -61,10 +66,7 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 
     protected function fetchToken(array $options = []): array
     {
-        $refreshTokenCallable = $this->resolveCallable($this->refreshToken);
-        $refreshTokenValue    = null !== $refreshTokenCallable
-            ? (string) ($refreshTokenCallable)()
-            : (string) $this->refreshToken;
+        $refreshTokenValue = $this->lastResolvedRefreshToken ?? $this->resolveCurrentRefreshToken();
 
         $params = array_merge([
             'grant_type'    => 'refresh_token',
@@ -78,7 +80,9 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
         $requestOptions = [];
 
         if ('client_secret_basic' === $this->authMethod) {
-            $requestOptions['auth']        = [$this->clientId, $this->clientSecret];
+            $requestOptions['headers'] = [
+                'Authorization' => $this->buildBasicAuthHeader($this->clientId, $this->clientSecret),
+            ];
             $requestOptions['form_params'] = $params;
         } else {
             $params['client_id']           = $this->clientId;
@@ -103,29 +107,15 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
     }
 
     /**
-     * Resolve a stable identity string for static or dynamic refresh token providers.
+     * Resolve the current refresh token string from static value or callable provider.
      */
-    protected function resolveRefreshTokenIdentity(): string
+    protected function resolveCurrentRefreshToken(): string
     {
-        if (\is_string($this->refreshToken)) {
-            if (class_exists($this->refreshToken)) {
-                return 'class:'.$this->refreshToken;
-            }
+        $refreshTokenCallable = $this->resolveCallable($this->refreshToken);
 
-            return hash('sha256', $this->refreshToken);
-        }
-
-        if (\is_array($this->refreshToken) && isset($this->refreshToken[0], $this->refreshToken[1])) {
-            $target = \is_object($this->refreshToken[0]) ? $this->refreshToken[0]::class : (string) $this->refreshToken[0];
-
-            return 'callable:'.$target.'::'.(string) $this->refreshToken[1];
-        }
-
-        if (\is_object($this->refreshToken)) {
-            return 'object:'.$this->refreshToken::class.':'.spl_object_id($this->refreshToken);
-        }
-
-        return 'dynamic';
+        return null !== $refreshTokenCallable
+            ? (string) ($refreshTokenCallable)()
+            : (string) $this->refreshToken;
     }
 
     /**

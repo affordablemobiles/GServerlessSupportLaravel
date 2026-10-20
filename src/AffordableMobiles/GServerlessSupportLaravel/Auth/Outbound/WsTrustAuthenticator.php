@@ -108,12 +108,13 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
      */
     public function getSecurityToken(array $options = [], ?RequestInterface $request = null): string
     {
-        $cacheKey           = $this->getCacheKey($request);
+        $resolvedClaims     = $this->resolveClaims($request);
+        $cacheKey           = $this->getCacheKey($request, $resolvedClaims, $options);
         $this->lastCacheKey = $cacheKey;
 
         return TokenCache::remember(
             $cacheKey,
-            fn (): array => $this->fetchToken($options, $request),
+            fn (): array => $this->fetchToken($options, $request, $resolvedClaims),
             $this->fallbackTtl,
             $this->bufferSeconds,
         );
@@ -124,19 +125,34 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
      */
     public function invalidateToken(?RequestInterface $request = null): bool
     {
-        $key = null !== $request
-            ? $this->getCacheKey($request)
-            : ($this->lastCacheKey ?? $this->getCacheKey());
+        $key = $this->lastCacheKey ?? $this->getCacheKey($request);
 
         return TokenCache::forget($key);
     }
 
-    protected function getCacheKey(?RequestInterface $request = null): string
+    /**
+     * @param null|array<string,string> $resolvedClaims
+     * @param array<string,mixed>       $runtimeOptions
+     */
+    protected function getCacheKey(?RequestInterface $request = null, ?array $resolvedClaims = null, array $runtimeOptions = []): string
     {
-        $certFingerprint = '';
-        if (null !== $this->cert && '' !== $this->cert) {
-            $certFingerprint = hash('sha256', serialize([$this->cert, $this->key]));
-        }
+        $claims = $resolvedClaims ?? $this->resolveClaims($request);
+
+        $runtimeCert = $runtimeOptions['cert'] ?? null;
+        $runtimeKey  = $runtimeOptions['ssl_key'] ?? null;
+        $runtimeBlob = isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl']) && \defined('CURLOPT_SSLCERT_BLOB')
+            ? ($runtimeOptions['curl'][CURLOPT_SSLCERT_BLOB] ?? null)
+            : null;
+
+        $certIdentity = array_filter([
+            'cert'         => $this->cert,
+            'key'          => $this->key,
+            'runtime_cert' => $runtimeCert,
+            'runtime_key'  => $runtimeKey,
+            'runtime_blob' => $runtimeBlob,
+        ], static fn (mixed $v): bool => null !== $v && '' !== $v);
+
+        $certFingerprint = !empty($certIdentity) ? hash('sha256', serialize($certIdentity)) : '';
 
         return TokenCache::key([
             'driver'           => 'ws_trust',
@@ -144,7 +160,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             'sts_wsdl'         => $this->stsWsdl ?? '',
             'sts_operation'    => $this->stsOperation,
             'token_type'       => $this->tokenType,
-            'claims'           => $this->resolveClaims($request),
+            'claims'           => $claims,
             'cert_fingerprint' => $certFingerprint,
         ]);
     }
@@ -173,13 +189,14 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
     /**
      * Execute STS Issue request and extract the <wsse:Security> / SAML token XML.
      *
-     * @param array<string,mixed> $runtimeOptions
+     * @param array<string,mixed>       $runtimeOptions
+     * @param null|array<string,string> $resolvedClaims
      *
      * @return array{token: string, expires_in: int}
      */
-    protected function fetchToken(array $runtimeOptions = [], ?RequestInterface $request = null): array
+    protected function fetchToken(array $runtimeOptions = [], ?RequestInterface $request = null, ?array $resolvedClaims = null): array
     {
-        $resolvedClaims = $this->resolveClaims($request);
+        $resolvedClaims ??= $this->resolveClaims($request);
 
         $clientOptions = array_merge([
             'timeout'         => 15,
@@ -301,12 +318,57 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             }
         }
 
-        $tokenXml = $this->extractSecurityTokenXml($rawXmlResponse);
+        $tokenXml  = $this->extractSecurityTokenXml($rawXmlResponse);
+        $expiresIn = $this->extractTokenExpiresIn($rawXmlResponse) ?? $this->fallbackTtl;
 
         return [
             'token'      => $tokenXml,
-            'expires_in' => $this->fallbackTtl,
+            'expires_in' => $expiresIn,
         ];
+    }
+
+    /**
+     * Extract remaining token lifetime in seconds from <wsu:Expires> or SAML NotOnOrAfter if present.
+     */
+    protected function extractTokenExpiresIn(string $rawXmlResponse): ?int
+    {
+        $doc                   = new \DOMDocument();
+        $prevUseInternalErrors = libxml_use_internal_errors(true);
+        $loaded                = $doc->loadXML($rawXmlResponse);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevUseInternalErrors);
+
+        if (!$loaded) {
+            return null;
+        }
+
+        $xpath = new \DOMXPath($doc);
+
+        // 1. Check WS-Trust <Lifetime><Expires>
+        $expiresNodes = $xpath->query('//*[local-name()="Lifetime"]/*[local-name()="Expires"]');
+        if (false !== $expiresNodes && $expiresNodes->length > 0) {
+            $text = trim((string) $expiresNodes->item(0)?->textContent);
+            if ('' !== $text) {
+                $ts = strtotime($text);
+                if (false !== $ts) {
+                    return max(0, $ts - time());
+                }
+            }
+        }
+
+        // 2. Check SAML <Conditions NotOnOrAfter="..."> or <SubjectConfirmationData NotOnOrAfter="...">
+        $notOnOrAfterNodes = $xpath->query('//@NotOnOrAfter');
+        if (false !== $notOnOrAfterNodes && $notOnOrAfterNodes->length > 0) {
+            $text = trim((string) $notOnOrAfterNodes->item(0)?->nodeValue);
+            if ('' !== $text) {
+                $ts = strtotime($text);
+                if (false !== $ts) {
+                    return max(0, $ts - time());
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

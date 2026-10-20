@@ -24,6 +24,8 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
     public const DEFAULT_FALLBACK_TTL   = 3600;
     public const DEFAULT_BUFFER_SECONDS = 120;
 
+    protected ?string $lastCacheKey = null;
+
     /**
      * @param string              $tokenUrl             OAuth 2.0 token endpoint URL
      * @param string              $headerName           Header to inject token into (default 'Authorization')
@@ -45,8 +47,11 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
 
     public function authenticate(RequestInterface $request, array &$options = []): RequestInterface
     {
+        $cacheKey           = $this->resolveEffectiveCacheKey($options);
+        $this->lastCacheKey = $cacheKey;
+
         $token = TokenCache::remember(
-            $this->getCacheKey(),
+            $cacheKey,
             fn (): array => $this->fetchToken($options),
             $this->fallbackTtl,
             $this->bufferSeconds,
@@ -69,7 +74,9 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
      */
     public function invalidateToken(): bool
     {
-        return TokenCache::forget($this->getCacheKey());
+        $key = $this->lastCacheKey ?? $this->resolveEffectiveCacheKey();
+
+        return TokenCache::forget($key);
     }
 
     /**
@@ -85,6 +92,54 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
      * @return array{token: string, expires_in: int, raw?: array<string,mixed>}
      */
     abstract protected function fetchToken(array $options = []): array;
+
+    /**
+     * Combine the grant's base cache key with a fingerprint of effective token client / mTLS auth options.
+     *
+     * @param array<string,mixed> $runtimeOptions
+     */
+    protected function resolveEffectiveCacheKey(array $runtimeOptions = []): string
+    {
+        $baseKey = $this->getCacheKey();
+
+        $authIdentity = [
+            'token_client_auth'    => $this->tokenClientOptions['auth']    ?? null,
+            'token_client_headers' => $this->tokenClientOptions['headers'] ?? null,
+            'token_client_cert'    => $this->tokenClientOptions['cert']    ?? null,
+            'token_client_ssl_key' => $this->tokenClientOptions['ssl_key'] ?? null,
+            'runtime_cert'         => $runtimeOptions['cert']              ?? null,
+            'runtime_ssl_key'      => $runtimeOptions['ssl_key']           ?? null,
+            'runtime_curl_cert'    => isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl']) && \defined('CURLOPT_SSLCERT_BLOB')
+                ? ($runtimeOptions['curl'][CURLOPT_SSLCERT_BLOB] ?? null)
+                : null,
+        ];
+
+        $filtered = array_filter($authIdentity, static fn (mixed $v): bool => null !== $v && [] !== $v && '' !== $v);
+        if (empty($filtered)) {
+            return $baseKey;
+        }
+
+        $safe = [];
+        foreach ($filtered as $k => $v) {
+            if (\is_array($v)) {
+                $safe[$k] = array_map(static fn (mixed $item): string => \is_scalar($item) ? (string) $item : (\is_object($item) ? $item::class.':'.spl_object_id($item) : \gettype($item)), $v);
+            } elseif (\is_scalar($v)) {
+                $safe[$k] = (string) $v;
+            } else {
+                $safe[$k] = \gettype($v);
+            }
+        }
+
+        return $baseKey.'_'.hash('sha256', serialize($safe));
+    }
+
+    /**
+     * Encode OAuth 2.0 client_secret_basic credentials per RFC 6749 §2.3.1 (application/x-www-form-urlencoded before Base64).
+     */
+    protected function buildBasicAuthHeader(string $clientId, string $clientSecret): string
+    {
+        return 'Basic '.base64_encode(urlencode($clientId).':'.urlencode($clientSecret));
+    }
 
     /**
      * Execute HTTP token request with clean Guzzle client and standard error handling.
@@ -142,6 +197,17 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
             $pendingRequest = $http->withOptions(array_merge($clientConfig, [
                 '_gserverless_auth_applied' => true,
             ]));
+
+            if (isset($requestOptions['form_params'])) {
+                $pendingRequest = $pendingRequest->asForm();
+            } elseif (isset($requestOptions['json'])) {
+                $pendingRequest = $pendingRequest->asJson();
+            }
+
+            if (!empty($requestOptions['headers']) && \is_array($requestOptions['headers'])) {
+                $pendingRequest = $pendingRequest->withHeaders($requestOptions['headers']);
+                unset($requestOptions['headers']);
+            }
 
             try {
                 $response = $pendingRequest->send('POST', $this->tokenUrl, $requestOptions);

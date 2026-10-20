@@ -305,9 +305,10 @@ class OutboundAuth
         string $username,
         ?string $secret = null,
         string $headerName = 'X-WSSE',
-        bool $binaryDigest = false,
-        int $nonceLength = 32,
+        bool $binaryDigest = true,
+        int $nonceLength = 16,
         ?string $password = null,
+        bool $hexNonce = false,
     ): WsseAuthenticator {
         $secretValue = $secret ?? $password ?? '';
 
@@ -317,6 +318,7 @@ class OutboundAuth
             headerName: $headerName,
             binaryDigest: $binaryDigest,
             nonceLength: $nonceLength,
+            hexNonce: $hexNonce,
         );
     }
 
@@ -517,8 +519,9 @@ class OutboundAuth
                 username: (string) ($config['username'] ?? $config['user_name'] ?? $config['user'] ?? ''),
                 secret: (string) ($config['secret'] ?? $config['password'] ?? ''),
                 headerName: (string) ($config['header_name'] ?? 'X-WSSE'),
-                binaryDigest: (bool) ($config['binary_digest'] ?? false),
-                nonceLength: (int) ($config['nonce_length'] ?? 32),
+                binaryDigest: (bool) ($config['binary_digest'] ?? true),
+                nonceLength: (int) ($config['nonce_length'] ?? 16),
+                hexNonce: (bool) ($config['hex_nonce'] ?? false),
             ),
             'ws_trust', 'wstrust', 'sts' => self::wsTrust(
                 stsUrl: (string) ($config['sts_url'] ?? $config['location'] ?? $config['url'] ?? ''),

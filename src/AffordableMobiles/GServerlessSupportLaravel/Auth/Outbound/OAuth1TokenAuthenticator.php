@@ -52,7 +52,7 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
 
         $query = $request->getUri()->getQuery();
         if ('' !== $query) {
-            foreach ($this->parseRawParameterPairs($query, false) as [$k, $v]) {
+            foreach ($this->parseRawParameterPairs($query, true) as [$k, $v]) {
                 $encodedPairs[] = [rawurlencode($k), rawurlencode($v)];
             }
         }
@@ -108,7 +108,7 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
      *
      * @return array<int,array{0: string, 1: string}>
      */
-    protected function parseRawParameterPairs(string $raw, bool $plusAsSpace = false): array
+    protected function parseRawParameterPairs(string $raw, bool $plusAsSpace = true): array
     {
         $pairs = [];
         foreach (explode('&', $raw) as $segment) {

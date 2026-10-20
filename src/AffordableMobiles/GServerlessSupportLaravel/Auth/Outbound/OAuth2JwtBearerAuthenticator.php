@@ -65,6 +65,10 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
 
     protected function getCacheKey(): string
     {
+        $basicAuthHash = null !== $this->basicAuth
+            ? hash('sha256', serialize($this->basicAuth))
+            : '';
+
         return TokenCache::key([
             'driver'             => 'jwt_bearer',
             'token_url'          => $this->tokenUrl,
@@ -74,6 +78,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
             'aud'                => $this->claims['aud'] ?? '',
             'claims'             => $this->claims,
             'scope'              => $this->scope         ?? '',
+            'basic_auth_hash'    => $basicAuthHash,
             'extra_token_params' => $this->extraTokenParams,
         ]);
     }
@@ -102,12 +107,16 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
         ];
 
         if (null !== $this->basicAuth) {
+            $requestOptions['headers'] ??= [];
             if (\is_array($this->basicAuth)) {
-                $requestOptions['auth'] = $this->basicAuth;
+                $requestOptions['headers']['Authorization'] = $this->buildBasicAuthHeader(
+                    (string) ($this->basicAuth[0] ?? ''),
+                    (string) ($this->basicAuth[1] ?? ''),
+                );
             } elseif (str_contains((string) $this->basicAuth, ':')) {
-                $requestOptions['auth'] = explode(':', (string) $this->basicAuth, 2);
+                [$u, $p]                                    = explode(':', (string) $this->basicAuth, 2);
+                $requestOptions['headers']['Authorization'] = $this->buildBasicAuthHeader($u, $p);
             } else {
-                $requestOptions['headers'] ??= [];
                 $requestOptions['headers']['Authorization'] = str_starts_with((string) $this->basicAuth, 'Basic ')
                     ? (string) $this->basicAuth
                     : 'Basic '.trim((string) $this->basicAuth);

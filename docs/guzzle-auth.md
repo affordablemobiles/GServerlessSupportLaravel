@@ -2,7 +2,7 @@
 
 `AuthTokenMiddleware` provides unified, standards-compliant outbound authentication for both Guzzle and Laravel's HTTP Client (`Http::...`).
 
-It supports Google IAP/OIDC, Google OAuth2, OAuth 2.0 (RFC 6749 / RFC 7523), OAuth 1.0a Token-Based Authentication (RFC 5849), and custom API keys.
+It supports Google IAP/OIDC, Google OAuth2, OAuth 2.0 (RFC 6749 / RFC 7523), OAuth 1.0a Token-Based Authentication (RFC 5849), OASIS WS-Trust 1.3/1.4 STS, OASIS X-WSSE, payload signing, mutual TLS (mTLS), and custom API keys.
 
 ---
 
@@ -20,7 +20,13 @@ It supports Google IAP/OIDC, Google OAuth2, OAuth 2.0 (RFC 6749 / RFC 7523), OAu
   - [5. OAuth 2.0 Password (RFC 6749 §4.3)](#5-oauth-20-password-rfc-6749-43)
   - [6. OAuth 2.0 Refresh Token (RFC 6749 §6)](#6-oauth-20-refresh-token-rfc-6749-6)
   - [7. OAuth 1.0a Token-Based Authentication (RFC 5849)](#7-oauth-10a-token-based-authentication-rfc-5849)
-  - [8. API Key Injection](#8-api-key-injection)
+  - [8. API Key & Multi-Header / Body Injection](#8-api-key--multi-header--body-injection)
+  - [9. HTTP Basic Auth (Standard & Pre-Encoded)](#9-http-basic-auth-standard--pre-encoded)
+  - [10. X-WSSE UsernameToken (PasswordDigest)](#10-x-wsse-usernametoken-passworddigest)
+  - [11. Request Payload & Body Signature (HMAC / RSA)](#11-request-payload--body-signature-hmac--rsa)
+  - [12. Client Certificates (mTLS) & Composable Auth](#12-client-certificates-mtls--composable-auth)
+  - [13. OASIS WS-Trust 1.3 / 1.4 STS (SOAP SAML Token Exchange)](#13-oasis-ws-trust-13--14-sts-soap-saml-token-exchange)
+- [Dynamic Per-Request Headers & Sent Header Inspection](#dynamic-per-request-headers--sent-header-inspection)
 - [Keyless JWT Signing Architecture](#keyless-jwt-signing-architecture)
   - [Tier 1 (Recommended): Google IAM signBlob + Public JWKS](#tier-1-recommended-google-iam-signblob--public-jwks)
   - [Tier 2: Google Cloud KMS Asymmetric Signing](#tier-2-google-cloud-kms-asymmetric-signing)
@@ -29,7 +35,7 @@ It supports Google IAP/OIDC, Google OAuth2, OAuth 2.0 (RFC 6749 / RFC 7523), OAu
   - [Collision-Free Caching](#collision-free-caching)
   - [Dynamic TTL & Safety Margin](#dynamic-ttl--safety-margin)
   - [Automatic 401 Re-Authentication Retry](#automatic-401-re-authentication-retry)
-- [Per-Request Overrides with OutboundAuth](#per-request-overrides-with-outboundauth)
+- [Configuration Architecture: The 4 Tiers](#configuration-architecture-the-4-tiers)
 - [Exception Hierarchy & SRE Visibility](#exception-hierarchy--sre-visibility)
 
 ---
@@ -44,11 +50,12 @@ Outbound HTTP Request
          ▼
 [ AuthTokenMiddleware ]
          │
-         ├─► Per-Request 'auth' Option (OutboundAuth DTO) ──► Uses Specified Authenticator
+         ├─► Per-Request 'outbound_auth' Option (OutboundAuth DTO) ──► Uses Specified Authenticator
          │
          └─► Default Dynamic Resolution (UriMatcher)
                    │
-                   ├─► Match by Host + Path Pattern (config/auth.php)
+                   ├─► Match Request-Scoped Registry (OutboundAuth::registerForRequest)
+                   ├─► Match Global Host + Path Pattern (config/auth.php)
                    ├─► Fallback to Wildcards (*.internal.net)
                    └─► Auto-Detect Cloud Functions (scheme://host/path OIDC)
 ```
@@ -75,7 +82,7 @@ return [
 
 ### URL & Path Matching with UriMatcher
 
-In `config/auth.php` (under `middleware.audience`), define your domain and path authentication profiles. `UriMatcher` resolves configurations using specificity precedence:
+In `config/auth.php` (under `middleware.audience`), define your domain and path authentication profiles. `AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher` resolves configurations using specificity precedence:
 
 1. Exact Host + Exact Path (`api.example.com/v1/checkout`)
 2. Exact Host + Wildcard Path (`api.example.com/v1/*`)
@@ -126,9 +133,10 @@ Exchanges client credentials at an external authorization server for an access t
     'client_id'     => env('EXAMPLE_CLIENT_ID'),
     'client_secret' => env('EXAMPLE_CLIENT_SECRET'),
     'scope'         => 'read write',
-    'auth_method'   => 'client_secret_basic', // 'client_secret_basic', 'client_secret_post', or 'client_secret_json'
+    'auth_method'   => 'client_secret_basic', // 'client_secret_basic', 'client_secret_post', 'client_secret_json', or 'client_secret_query'
     'extra_resource_headers' => [
-        'X-Client-ID' => env('EXAMPLE_CLIENT_ID'),
+        'X-Client-ID'             => env('EXAMPLE_CLIENT_ID'),
+        'X-Client-Transaction-ID' => '{uuid}', // Fresh UUID per outbound request!
     ],
 ],
 ```
@@ -153,7 +161,8 @@ Generates and signs a JSON Web Token assertion and exchanges it for an access to
         'aud' => 'https://auth.partner.example.com',
     ],
     'extra_resource_headers' => [
-        'X-Vendor-Client-ID' => env('PARTNER_CLIENT_ID'),
+        'X-Vendor-Client-ID'      => env('PARTNER_CLIENT_ID'),
+        'x-client-transaction-id' => '{uuid}',
     ],
 ],
 ```
@@ -191,7 +200,7 @@ Exchanges a refresh token for an access token, with support for rotation callbac
 
 ### 7. OAuth 1.0a Token-Based Authentication (RFC 5849)
 
-Per-request HMAC-SHA256 signature generation for Token-Based Authentication (such as ERP RESTlets).
+Per-request HMAC-SHA256 signature generation for Token-Based Authentication (such as ERP RESTlets). Automatically detected when `consumer_key` and `token_id` are present in a host configuration.
 
 ```php
 '*.restlets.example.com' => [
@@ -228,8 +237,8 @@ Injects static API keys or multiple custom headers into requests, or passes keys
     'key'           => env('PRIMARY_SUBSCRIPTION_KEY'),
     'name'          => 'Ocp-Apim-Subscription-Key',
     'extra_headers' => [
-        'X-Tenant-Id'   => env('PARTNER_TENANT_ID'),
-        'X-API-Version' => '1.0',
+        'X-Tenant-Id'      => env('PARTNER_TENANT_ID'),
+        'X-Correlation-Id' => '{uuid}',
     ],
 ],
 
@@ -302,7 +311,7 @@ Computes a cryptographic signature over the outgoing request body (and an option
 
 ### 12. Client Certificates (mTLS) & Composable Auth
 
-`MtlsAuthenticator` and `CertificateMaterializer` provide two-tier client certificate support for serverless runtimes:
+`MtlsAuthenticator` and `AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer` provide two-tier client certificate support for serverless runtimes. Note that `OutboundAuth::fromConfig()` automatically detects `mtls` when `'cert'`, `'certificate'`, or `'mtls'` is present without an explicit `'driver'`.
 
 #### Tier 1: In-Memory cURL Blobs (Preferred & Default)
 In PHP 8.1+ with cURL 7.71.0+, cURL supports `CURLOPT_SSLCERT_BLOB` and `CURLOPT_SSLKEY_BLOB`. When secrets from Secret Manager are loaded as PEM strings in environment variables:
@@ -311,15 +320,14 @@ In PHP 8.1+ with cURL 7.71.0+, cURL supports `CURLOPT_SSLCERT_BLOB` and `CURLOPT
 
 ```php
 'gateway.example.com' => [
-    'driver'        => 'mtls',
-    'cert'          => env('CLIENT_CERT_PEM'), // Raw PEM string in environment!
+    'cert'          => env('CLIENT_CERT_PEM'), // Auto-detected as 'mtls' driver!
     'key'           => env('CLIENT_KEY_PEM'),  // Optional if cert bundle contains private key
     'cert_password' => env('CLIENT_CERT_PASSWORD'),
 ],
 ```
 
 #### Tier 2: Content-Addressed Disk Materialization (Fallback & External Clients)
-If an existing file path is supplied (e.g. `resource_path('certs/client.pem')`), or if an external client (such as PHP's native `SoapClient` or a non-cURL stream handler) requires a physical file on disk:
+If an existing file path is supplied (e.g. `resource_path('certs/client.pem')`), or if an external client requires a physical file on disk:
 - `CertificateMaterializer::materializePem()` normalizes escaped newlines and writes the certificate atomically to `/tmp/cache/GServerlessSupportLaravel/certs/cert_<sha256>.pem` with `chmod 0600`.
 - Because the file is content-addressed by its SHA-256 hash, thousands of requests across a serverless instance reuse the exact same file on disk, eliminating the `/tmp` file leaks caused by `tempnam()`.
 - To force file materialization, pass `'in_memory' => false`.
@@ -345,18 +353,60 @@ For APIs that require **both** transport-level mTLS and application-layer auth (
 ],
 ```
 
-Transport options (`proxy`, `verify`, `mtls`) can also be added directly to any host configuration, and are automatically forwarded to both the resource request and internal token exchange calls:
+### 13. OASIS WS-Trust 1.3 / 1.4 STS (SOAP SAML Token Exchange)
+
+`WsTrustAuthenticator` (`OutboundAuth::wsTrust()` / `'driver' => 'ws_trust'`) automates OASIS WS-Trust `Issue` (`RequestSecurityToken`) exchanges against a Security Token Service (STS), caches the resulting `<wsse:Security>` SAML assertion in `TokenCache`, and automatically injects it into the `<soap:Header>` of outgoing SOAP requests.
 
 ```php
-'api.financial.com' => [
-    'driver'        => 'oauth2_client_credentials',
-    'token_url'     => 'https://api.financial.com/oauth/token',
-    'client_id'     => env('FIN_CLIENT_ID'),
-    'client_secret' => env('FIN_CLIENT_SECRET'),
-    // Transport options applied to both token requests and API requests:
-    'proxy'         => env('OUTBOUND_PROXY_URL'),
-    'verify'        => resource_path('certs/ca-bundle.pem'),
+'rig.partner.example.com' => [
+    'driver'     => 'ws_trust',
+    'sts_url'    => 'https://sts.partner.example.com/SecurityTokenService',
+    'sts_wsdl'   => resource_path('wsdl/ws-trust-1.4-concrete.wsdl'), // Optional; omit for WSDL-less SOAP 1.1 RST POST
+    'token_type' => 'http://xmlns.partner.example.com/token/type/organisation',
+    'claims'     => [
+        'PBID'         => 'PARTNER_PBID',
+        'BID'          => 'PARTNER_BID',
+        'DivisionName' => env('PARTNER_DIVISION'), // Empty/null claims are skipped automatically
+    ],
+    'cert'          => env('PARTNER_MTLS_CERT_PEM'), // Applied to both STS exchange and target SOAP call
+    'cert_password' => env('PARTNER_MTLS_PASS'),
 ],
+```
+
+Or fluently per request:
+
+```php
+$soap = Http::withOutboundAuth(OutboundAuth::wsTrust(
+    stsUrl: $stsEndpoint,
+    tokenType: 'http://xmlns.partner.example.com/token/type/organisation',
+    claims: ['PBID' => 'PARTNER_PBID', 'BID' => 'PARTNER_BID'],
+    stsWsdl: $stsWsdlPath,
+    cert: $certPem,
+))->soap($targetWsdlPath, ['location' => $targetEndpoint]);
+```
+
+---
+
+## Dynamic Per-Request Headers & Sent Header Inspection
+
+When external providers require fresh per-request correlation IDs or timestamps on both token requests and resource calls, `AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver` supports `config:cache`-safe placeholders as well as `Closure`s:
+
+| Placeholder | Resolved Value Per Request |
+|---|---|
+| `'{uuid}'` | Fresh UUID v4 via `(string) Str::uuid()` |
+| `'{ulid}'` | Fresh ULID via `(string) Str::ulid()` |
+| `'{timestamp}'` | Current UNIX epoch seconds `(string) time()` |
+| `'{iso8601}'` | UTC ISO-8601 timestamp `gmdate('Y-m-d\TH:i:s\Z')` |
+| `Closure(RequestInterface)` | Invoked per outbound request with the PSR-7 request |
+
+### Caller Header Preservation & Reading Sent Headers
+
+1. **Caller Overrides Respected**: If calling code explicitly sets a header on a request (e.g. `Http::withHeaders(['x-client-transaction-id' => $myUuid])`), authenticators will **never** overwrite it.
+2. **Inspecting Auto-Generated Headers**: Use `$response->sentHeader('x-client-transaction-id')` on Laravel `Response` objects, or `$soapClient->getLastRequestHeader('x-client-transaction-id')` on `SoapClient` instances (works seamlessly in both production and `Http::fake()` tests):
+
+```php
+$response = Http::post('https://api.partner.example.com/v1/orders', $payload);
+$correlationId = $response->sentHeader('x-client-transaction-id');
 ```
 
 ---
@@ -381,47 +431,12 @@ OutboundAuth::extend('my_custom_vendor', function (array $config) {
 });
 ```
 
-Configuration arrays can now reference `'driver' => 'my_custom_vendor'` directly:
-
-```php
-'api.internal-vendor.com' => [
-    'driver' => 'my_custom_vendor',
-    'key'    => env('VENDOR_KEY'),
-    'secret' => env('VENDOR_SECRET'),
-],
-```
-
-Alternatively, specify a Fully Qualified Class Name (FQCN) implementing `RequestAuthenticatorInterface` directly in the `'driver'` key:
-
-```php
-'api.custom.com' => [
-    'driver' => \App\Auth\CustomVendorAuthenticator::class,
-    'token'  => env('CUSTOM_TOKEN'),
-],
-```
-
 ### 2. Custom JWT Signers (`OutboundAuth::extendSigner()`)
-
-If an integration requires a proprietary JWT signing mechanism (e.g. HS256 shared secret signing or hardware token):
 
 ```php
 OutboundAuth::extendSigner('custom_hsm', function (array $signerConfig) {
     return new CustomHsmSigner($signerConfig['slot_id']);
 });
-```
-
-And in your `oauth2_jwt_bearer` profile:
-
-```php
-'partner.example.com' => [
-    'driver'    => 'oauth2_jwt_bearer',
-    'token_url' => 'https://auth.partner.com/token',
-    'signer'    => [
-        'driver'  => 'custom_hsm',
-        'slot_id' => 'slot-1',
-    ],
-    'claims'    => [...],
-],
 ```
 
 ---
@@ -432,7 +447,7 @@ For RFC 7523 JWT Bearer flows, `GServerlessSupportLaravel` supports three signin
 
 ### Tier 1 (Recommended): Google IAM signBlob + Public JWKS
 
-**Zero Stored Private Keys**: The application runtime builds the unsigned JWT payload and delegates signing to the Google Cloud IAM Credentials API (`projects/-/serviceAccounts/{email}:signBlob`) using its attached service account identity.
+**Zero Stored Private Keys**: The application runtime builds the unsigned JWT payload and delegates signing to the Google Cloud IAM Credentials API (`projects/-/serviceAccounts/{email}:signBlob`) via `IAMSigner` (routed through Laravel's `Http` client so `Http::fake()` works out of the box in unit tests).
 
 1. Provision a dedicated Google Service Account for the integration: `integration-partner@my-project.iam.gserviceaccount.com`.
 2. Grant your Cloud Run / App Engine runtime service account `roles/iam.serviceAccountTokenCreator` on that target service account.
@@ -446,23 +461,16 @@ For RFC 7523 JWT Bearer flows, `GServerlessSupportLaravel` supports three signin
 4. Provide the third party with Google's public JWKS endpoint:
    `https://www.googleapis.com/service_accounts/v1/metadata/jwk/{SERVICE_ACCOUNT_EMAIL}`
 
-> ⚠️ **Critical Requirement for Third Parties**:
-> Google automatically rotates system-managed service account signing keys roughly every 15 days. The third-party OAuth server **must dynamically poll and cache the JWKS endpoint** respecting HTTP Cache-Control headers. If a partner requires uploading a static certificate or public key file, do not use Tier 1; use Tier 2 instead.
-
 ### Tier 2: Google Cloud KMS Asymmetric Signing
 
 When a third party requires uploading a static public key (`.pem`) or registering a Certificate Signing Request (CSR):
 
-1. Create an asymmetric signing key in Google Cloud KMS (`RSA_SIGN_PKCS1_2048_SHA256`).
-2. Export the public key via `gcloud kms keys versions get-public-key` and upload it to the partner portal.
-3. Configure `KmsSigner`:
-   ```php
-   'signer' => [
-       'driver'      => 'kms',
-       'key_version' => 'projects/my-project/locations/europe-west1/keyRings/integrations/cryptoKeys/partner-key/cryptoKeyVersions/1',
-   ],
-   ```
-Private key material never leaves the Cloud KMS Hardware Security Module (HSM).
+```php
+'signer' => [
+    'driver'      => 'kms',
+    'key_version' => 'projects/my-project/locations/europe-west1/keyRings/integrations/cryptoKeys/partner-key/cryptoKeyVersions/1',
+],
+```
 
 ### Tier 3: In-Memory OpenSSL PEM Key
 
@@ -476,7 +484,7 @@ If an encrypted or plain PEM private key must be loaded from Secret Manager or e
 ],
 ```
 
-Keys are processed entirely in memory via `openssl_sign` and never written to temporary files on disk.
+> 💡 **Unit Testing Note (`Http::fake()`)**: When `Http::fake()` is active in CI/unit tests and `private_key` is empty (`''`), `OpenSslSigner` automatically returns a stubbed signature so token exchange requests can be faked without test PEM fixtures.
 
 ---
 
@@ -487,114 +495,24 @@ Tokens are stored in the serverless instance-scoped cache (`/tmp/cache/GServerle
 Cache keys are computed using a SHA-256 hash across all identity dimensions:
 `outbound_token_<hash(driver, token_url, client_id, scopes, subject, user_hash)>`
 
-This guarantees that multi-tenant or multi-credential calls hitting the same token endpoint never overwrite each other.
-
 ### Dynamic TTL & Safety Margin
 Tokens are cached for:
 $$\text{TTL} = \max(30, \text{expires\_in} - 120)$$
-
-The 120-second safety margin ensures tokens are refreshed before they can expire mid-flight during slow outbound requests.
 
 ### Automatic 401 Re-Authentication Retry
 If an external provider revokes an access token before its scheduled expiration and returns `401 Unauthorized`, `AuthTokenMiddleware` automatically:
 1. Evicts the token from the instance-scoped cache store.
 2. Negotiates a fresh token with the provider.
-3. Re-authenticates and retries the outbound request once.
-
----
+3. Re-authenticates and retries the outbound request once (suppressing false-positive `401` SRE telemetry on the initial pre-retry attempt).
 
 ---
 
 ## Configuration Architecture: The 4 Tiers
 
-To accommodate everything from standard internal services to complex multi-tenant connectors, `GServerlessSupportLaravel` supports **four configuration tiers**:
-
-### Tier 1: Global Declarative Host Map
-Configured in `config/auth.php` (under `middleware.audience`). Best for static 1:1 host maps, Google IAP OIDC audiences, and single-tenant providers.
-
-> ⚠️ **Config Caching Note (`php artisan config:cache` / `gserverless:prepare`)**:
-> Configuration files must not contain raw `Closure`s. When specifying callbacks like `on_token_refreshed` or dynamic `refresh_token`, use an **invokable class string** (e.g. `App\Auth\TokenRefreshedHandler::class`), which the container resolves automatically via `app($class)`.
-
-### Tier 2: Request-Scoped Runtime Registration (Route Middleware / Controller Hook)
-When an application routes requests based on incoming parameters (such as `themeCode`, `brand`, or `testOrder`), credentials vary dynamically per request. A static hostname map in `config/auth.php` cannot distinguish between multiple brands calling the same partner hostname.
-
-Use `OutboundAuth::registerForRequest()` in a Route Middleware or Base Controller:
-
-```php
-namespace App\Http\Middleware;
-
-use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
-use Closure;
-use Illuminate\Http\Request;
-
-class BindConnectorAuthMiddleware
-{
-    public function handle(Request $request, Closure $next, string $connectorName)
-    {
-        $themeCode = $request->input('themeCode', 'default');
-        $connector = config("{$themeCode}-{$connectorName}.connectors.{$connectorName}");
-
-        if (!empty($connector['auth'])) {
-            OutboundAuth::registerForRequest('api.partner.com/*', $connector['auth']);
-        }
-
-        return $next($request);
-    }
-}
-```
-
-Downstream models and services simply execute `Http::post('https://api.partner.com/...', ...)` without any auth boilerplate. The request-scoped registry is automatically cleared when the request finishes.
-
-### Tier 3: Scoped Http Client Macros
-Co-located inside a feature Service Provider:
-
-```php
-Http::macro('partnerClient', function () {
-    return Http::withOutboundAuth(config('services.partner.auth'))
-        ->baseUrl(config('services.partner.base_url'));
-});
-
-// Usage:
-$response = Http::partnerClient()->post('/v1/orders', $data);
-```
-
-### Tier 4: Per-Request Options & DTOs
-For ad-hoc calls or dynamic per-order credentials, pass an authenticator directly using `Http::withOutboundAuth()`:
-
-```php
-use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
-use Illuminate\Support\Facades\Http;
-
-$response = Http::withOutboundAuth(OutboundAuth::password(
-    tokenUrl: 'https://auth.example.com/oauth/token',
-    clientId: $brandConfig['client_id'],
-    clientSecret: $brandConfig['client_secret'],
-    username: $brandConfig['username'],
-    password: $brandConfig['password'],
-))->post('https://api.example.com/v1/resource', $payload);
-```
-
-Or when using raw Guzzle:
-
-```php
-$response = $guzzle->post('https://api.example.com/v1/resource', [
-    'outbound_auth' => OutboundAuth::password(...),
-    'json'          => $payload,
-]);
-```
-
-For client certificates (mTLS), pass certificates directly using `Http::withClientCert()`. The underlying `CertificateMaterializer` normalizes newlines and reuses content-addressed cache files on tmpfs:
-
-```php
-$response = Http::withClientCert(
-    cert: env('CLIENT_CERT_PEM'), // Raw PEM string or file path
-    key: env('CLIENT_KEY_PEM'),   // Optional if combined in cert bundle
-    certPassword: env('CLIENT_CERT_PASSWORD'),
-)->post('https://secure.gateway.example.com/v1/session', $payload);
-```
-
-> 💡 **Why `outbound_auth`?**
-> When passing custom auth configurations to Guzzle, use `'outbound_auth'` rather than `'auth'`. Guzzle's native `Client::applyOptions()` intercepts array configs in `$options['auth']` before middleware runs, treating them as Basic Auth. Using `'outbound_auth'` (or `Http::withOutboundAuth()`) ensures custom authenticators pass cleanly to `AuthTokenMiddleware`.
+1. **Tier 1: Global Declarative Host Map** (`config/auth.php` under `middleware.audience`).
+2. **Tier 2: Request-Scoped Runtime Registration** (`OutboundAuth::registerForRequest('api.partner.com/*', $auth)`).
+3. **Tier 3: Scoped Http Client Macros** (`Http::macro('partnerClient', ...)`).
+4. **Tier 4: Per-Request Options & DTOs** (`Http::withOutboundAuth(OutboundAuth::...)`).
 
 ---
 
@@ -611,7 +529,3 @@ Authentication failures throw strongly typed exceptions under `AffordableMobiles
       │    └── InvalidClientCredentialsException // Specifically 400 invalid_client / 401 on token endpoint
       └── TargetUnauthorizedException         // Target resource returned 401/403 even after auth injection
 ```
-
-- **Sensitive Data Redaction**: Passwords and client secrets are automatically omitted from exception messages and stack traces.
-- **SRE Integration**: When caught by `HttpClientServiceProvider` / `OutboundHttpTelemetryListener`, exceptions report to Google Cloud Error Reporting with clean, host-isolated signatures:
-  `[auth.example.com] POST /oauth/v2/token -> 401 Unauthorized`

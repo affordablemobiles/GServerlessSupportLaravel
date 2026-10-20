@@ -74,6 +74,27 @@ final class AuthTokenMiddlewareTest extends TestCase
         self::assertSame($expectedLength, $capturedRequest->getHeaderLine('Content-Length'));
     }
 
+    public function testLeavesPositionalGuzzleAuthTuplesToGuzzle(): void
+    {
+        $middleware      = new AuthTokenMiddleware();
+        $capturedOptions = null;
+
+        $handler = static function (RequestInterface $request, array $options) use (&$capturedOptions) {
+            $capturedOptions = $options;
+
+            return new FulfilledPromise(new Response(200));
+        };
+
+        $invocable = $middleware($handler);
+        $request   = new Request('GET', 'https://api.example.com/basic');
+        $options   = ['auth' => ['my-user', 'my-pass']];
+
+        $response = $invocable($request, $options)->wait();
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(['my-user', 'my-pass'], $capturedOptions['auth'] ?? null);
+    }
+
     public function testRewindsSeekableStreamIfAuthenticatorReadsBody(): void
     {
         $middleware      = new AuthTokenMiddleware();
@@ -92,7 +113,6 @@ final class AuthTokenMiddlewareTest extends TestCase
         $readingAuthenticator = new class implements RequestAuthenticatorInterface {
             public function authenticate(RequestInterface $request, array &$options = []): RequestInterface
             {
-                // Read stream without rewinding
                 $stream = $request->getBody();
                 $stream->getContents();
 

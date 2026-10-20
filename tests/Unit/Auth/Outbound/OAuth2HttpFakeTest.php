@@ -172,9 +172,9 @@ final class OAuth2HttpFakeTest extends TestCase
             ], 200),
         ]);
 
+        // 1. Auto-discovery when kid is omitted
         $signer = new IAMSigner(
             serviceAccountEmail: 'signer@example.iam.gserviceaccount.com',
-            kid: 'preconfigured-kid',
         );
 
         $authenticator = new OAuth2JwtBearerAuthenticator(
@@ -190,6 +190,13 @@ final class OAuth2HttpFakeTest extends TestCase
 
         self::assertSame('Bearer iam_jwt_access_token', $authenticated->getHeaderLine('Authorization'));
         self::assertSame('discovered-kid-123', $signer->getKid());
+
+        // 2. Explicit kid takes precedence over discovered kid
+        $explicitSigner = new IAMSigner(
+            serviceAccountEmail: 'signer@example.iam.gserviceaccount.com',
+            kid: 'preconfigured-kid',
+        );
+        self::assertSame('preconfigured-kid', $explicitSigner->getKid());
     }
 
     public function testAutomatic401TokenRefreshRetryProducesZeroTelemetryExceptionsWhenRetrySucceeds(): void

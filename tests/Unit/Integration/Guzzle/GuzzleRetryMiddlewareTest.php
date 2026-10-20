@@ -8,6 +8,8 @@ use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMi
 use GuzzleHttp\Promise\FulfilledPromise;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
 
@@ -18,26 +20,38 @@ use Psr\Http\Message\RequestInterface;
  */
 final class GuzzleRetryMiddlewareTest extends TestCase
 {
-    public function testRetryMiddlewareIsIdempotentWhenNested(): void
+    public function testRetryMiddlewareIsIdempotentWhenNestedEvenOnRetries(): void
     {
+        Facade::clearResolvedInstances();
+        Log::swap(new class {
+            public function info(string $message, array $context = []): void {}
+        });
+
         $callCount = 0;
 
         $baseHandler = static function (RequestInterface $request, array $options) use (&$callCount) {
             ++$callCount;
 
+            if ($callCount <= 2) {
+                return new FulfilledPromise(new Response(503));
+            }
+
             return new FulfilledPromise(new Response(200));
         };
 
         // Simulate nested invocation (e.g. Http::globalMiddleware + INJECT_GUZZLE_MIDDLEWARE)
-        $factory = GuzzleRetryMiddleware::factory();
-        $inner   = $factory($baseHandler);
-        $outer   = $factory($inner);
+        $factory = GuzzleRetryMiddleware::factory([
+            'max_retry_attempts'       => 2,
+            'default_retry_multiplier' => 0.0,
+        ]);
+        $inner = $factory($baseHandler);
+        $outer = $factory($inner);
 
-        $request = new Request('GET', 'https://api.example.com/status');
-        $options = [];
+        $request  = new Request('GET', 'https://api.example.com/status');
+        $response = $outer($request, [])->wait();
 
-        $outer($request, $options)->wait();
-
-        self::assertSame(1, $callCount);
+        // 1 initial + 2 retries = 3 total calls (inner middleware must not multiply retries)
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(3, $callCount);
     }
 }

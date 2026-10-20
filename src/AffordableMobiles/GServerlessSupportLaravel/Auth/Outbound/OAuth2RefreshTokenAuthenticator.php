@@ -11,6 +11,11 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
     protected ?string $lastResolvedRefreshToken = null;
 
     /**
+     * @var array<int,string>
+     */
+    protected array $recentCacheKeys = [];
+
+    /**
      * @param mixed               $refreshToken         Refresh token string, invokable class string, or callable
      * @param null|string         $scope                Optional scope
      * @param string              $authMethod           Authentication method: 'client_secret_basic' or 'client_secret_post'
@@ -49,17 +54,37 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
         );
     }
 
+    public function invalidateToken(): bool
+    {
+        $invalidated = parent::invalidateToken();
+
+        foreach ($this->recentCacheKeys as $key) {
+            if (TokenCache::forget($key)) {
+                $invalidated = true;
+            }
+        }
+        $this->recentCacheKeys = [];
+
+        return $invalidated;
+    }
+
     protected function getCacheKey(): string
     {
         $resolved                       = $this->resolveCurrentRefreshToken();
         $this->lastResolvedRefreshToken = $resolved;
 
+        return $this->buildCacheKeyForRefreshToken($resolved);
+    }
+
+    protected function buildCacheKeyForRefreshToken(string $refreshTokenValue): string
+    {
         return TokenCache::key([
             'driver'             => 'refresh_token',
             'token_url'          => $this->tokenUrl,
             'client_id'          => $this->clientId,
             'secret_hash'        => hash('sha256', $this->clientSecret),
-            'refresh_token_hash' => hash('sha256', $resolved),
+            'auth_method'        => $this->authMethod,
+            'refresh_token_hash' => hash('sha256', $refreshTokenValue),
             'scope'              => $this->scope ?? '',
             'extra_token_params' => $this->extraTokenParams,
         ]);
@@ -98,11 +123,39 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
             ($onRefreshed)($data);
         }
 
-        $token = data_get($data, $this->tokenResponseKey);
+        $token     = (string) data_get($data, $this->tokenResponseKey);
+        $expiresIn = (int) ($data['expires_in'] ?? $this->fallbackTtl);
+
+        if (null !== $this->lastCacheKey) {
+            $this->recentCacheKeys[] = $this->lastCacheKey;
+        }
+
+        // If the token endpoint or $onTokenRefreshed rotated the refresh token, also warm the cache
+        // under the rotated refresh token's key so subsequent calls hit the cache seamlessly.
+        $rotatedToken = isset($data['refresh_token']) && \is_string($data['refresh_token']) && '' !== $data['refresh_token']
+            ? $data['refresh_token']
+            : $this->resolveCurrentRefreshToken();
+
+        if ('' !== $rotatedToken && $rotatedToken !== $refreshTokenValue) {
+            $this->lastResolvedRefreshToken = $rotatedToken;
+            $rotatedKey                     = $this->appendEffectiveAuthIdentity($this->buildCacheKeyForRefreshToken($rotatedToken), $options);
+            $this->lastCacheKey             = $rotatedKey;
+            $this->recentCacheKeys[]        = $rotatedKey;
+
+            TokenCache::remember(
+                $rotatedKey,
+                static fn (): array => [
+                    'token'      => $token,
+                    'expires_in' => $expiresIn,
+                ],
+                $this->fallbackTtl,
+                $this->bufferSeconds,
+            );
+        }
 
         return [
-            'token'      => (string) $token,
-            'expires_in' => (int) ($data['expires_in'] ?? $this->fallbackTtl),
+            'token'      => $token,
+            'expires_in' => $expiresIn,
             'raw'        => $data,
         ];
     }

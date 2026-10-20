@@ -188,7 +188,7 @@ class IAMSigner implements JwtSignerInterface, Signer
                 throw new SigningException('IAM signBlob response missing signedBlob field');
             }
 
-            if (!empty($data['keyId']) && \is_string($data['keyId'])) {
+            if (!empty($data['keyId']) && \is_string($data['keyId']) && $serviceAccount === $this->serviceAccountEmail) {
                 $this->activeKid = $data['keyId'];
 
                 if ('' !== $this->serviceAccountEmail) {
@@ -219,6 +219,10 @@ class IAMSigner implements JwtSignerInterface, Signer
 
     protected function fetchAccessToken(?HttpClientFactory $http = null): string
     {
+        if ($http instanceof HttpClientFactory && $this->isHttpFaking($http)) {
+            return 'fake-gcp-iam-access-token';
+        }
+
         try {
             $creds = ApplicationDefaultCredentials::getCredentials([
                 'https://www.googleapis.com/auth/cloud-platform',

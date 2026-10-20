@@ -44,6 +44,7 @@ class OAuth2PasswordAuthenticator extends AbstractOAuth2Authenticator
             'token_url'          => $this->tokenUrl,
             'client_id'          => $this->clientId,
             'secret_hash'        => hash('sha256', $this->clientSecret),
+            'auth_method'        => $this->authMethod,
             'user_hash'          => hash('sha256', $this->username),
             'pass_hash'          => hash('sha256', $this->password),
             'scope'              => $this->scope ?? '',

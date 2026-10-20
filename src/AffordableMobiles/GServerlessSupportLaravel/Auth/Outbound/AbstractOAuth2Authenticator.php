@@ -8,6 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthentica
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\InvalidClientCredentialsException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\TokenExchangeException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\BadResponseException;
@@ -100,8 +101,16 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
      */
     protected function resolveEffectiveCacheKey(array $runtimeOptions = []): string
     {
-        $baseKey = $this->getCacheKey();
+        return $this->appendEffectiveAuthIdentity($this->getCacheKey(), $runtimeOptions);
+    }
 
+    /**
+     * Append effective token-client / runtime mTLS identity to a base cache key.
+     *
+     * @param array<string,mixed> $runtimeOptions
+     */
+    protected function appendEffectiveAuthIdentity(string $baseKey, array $runtimeOptions = []): string
+    {
         $authIdentity = [
             'token_response_key'   => 'access_token' !== $this->tokenResponseKey ? $this->tokenResponseKey : null,
             'token_client_auth'    => $this->tokenClientOptions['auth']    ?? null,
@@ -190,6 +199,8 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
             $requestOptions['headers'] = HeaderValueResolver::resolveAll($requestOptions['headers']);
         }
 
+        $sanitizedTokenUrl = UpstreamHttpException::sanitizeUrl($this->tokenUrl);
+
         $http = class_exists(Http::class) && null !== Facade::getFacadeApplication()
             ? Http::getFacadeRoot()
             : null;
@@ -226,10 +237,10 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                 throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $this->tokenUrl, $e->getMessage()),
+                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, $e->getMessage()),
                     code: (int) $e->getCode(),
                     previous: $e,
-                    tokenEndpoint: $this->tokenUrl,
+                    tokenEndpoint: $sanitizedTokenUrl,
                 );
             }
         } else {
@@ -250,10 +261,10 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                 throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $this->tokenUrl, $e->getMessage()),
+                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, $e->getMessage()),
                     code: (int) $e->getCode(),
                     previous: $e,
-                    tokenEndpoint: $this->tokenUrl,
+                    tokenEndpoint: $sanitizedTokenUrl,
                 );
             }
         }
@@ -267,8 +278,8 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
             $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
 
             throw new TokenExchangeException(
-                message: \sprintf("[%s] POST -> 200 OK\nURL: %s\nResponse summary:\nMissing token response key [%s]", $host, $this->tokenUrl, $this->tokenResponseKey),
-                tokenEndpoint: $this->tokenUrl,
+                message: \sprintf("[%s] POST -> 200 OK\nURL: %s\nResponse summary:\nMissing token response key [%s]", $host, $sanitizedTokenUrl, $this->tokenResponseKey),
+                tokenEndpoint: $sanitizedTokenUrl,
                 response: $psrResponse,
             );
         }
@@ -281,17 +292,18 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
      */
     protected function handleTokenErrorResponse(?ResponseInterface $response): never
     {
-        $host   = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
-        $status = $response?->getStatusCode()              ?? 0;
-        $reason = $response?->getReasonPhrase()            ?? 'Error';
-        $body   = $response ? (string) $response->getBody() : '';
-        $data   = json_decode($body, true);
+        $sanitizedTokenUrl = UpstreamHttpException::sanitizeUrl($this->tokenUrl);
+        $host              = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
+        $status            = $response?->getStatusCode()              ?? 0;
+        $reason            = $response?->getReasonPhrase()            ?? 'Error';
+        $body              = $response ? (string) $response->getBody() : '';
+        $data              = json_decode($body, true);
 
         $error       = \is_array($data) ? ($data['error'] ?? '') : '';
         $description = \is_array($data) ? ($data['error_description'] ?? '') : '';
 
         $firstLine = \sprintf('[%s] POST -> %d %s', $host, $status, $reason);
-        $urlLine   = \sprintf('URL: %s', $this->tokenUrl);
+        $urlLine   = \sprintf('URL: %s', $sanitizedTokenUrl);
 
         $summary = '' !== $description
             ? $description
@@ -303,7 +315,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
             throw new InvalidClientCredentialsException(
                 message: $message,
                 code: $status,
-                tokenEndpoint: $this->tokenUrl,
+                tokenEndpoint: $sanitizedTokenUrl,
                 response: $response,
             );
         }
@@ -311,7 +323,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         throw new TokenExchangeException(
             message: $message,
             code: $status,
-            tokenEndpoint: $this->tokenUrl,
+            tokenEndpoint: $sanitizedTokenUrl,
             response: $response,
         );
     }

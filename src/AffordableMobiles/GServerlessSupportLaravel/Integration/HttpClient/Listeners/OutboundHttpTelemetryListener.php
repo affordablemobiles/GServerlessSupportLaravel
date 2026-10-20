@@ -13,7 +13,9 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Illuminate\Http\Client\Request;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
+use Psr\Http\Message\ResponseInterface;
 
 class OutboundHttpTelemetryListener
 {
@@ -28,11 +30,51 @@ class OutboundHttpTelemetryListener
         429, // Too Many Requests / Rate Limited
     ];
 
+    /**
+     * Tracks reported Throwable / PSR-7 ResponseInterface instances so wrapper deduplication
+     * only suppresses domain exceptions whose underlying failure was actually reported.
+     *
+     * @var null|\WeakMap<object,bool>
+     */
+    private static ?\WeakMap $reportedItems = null;
+
     protected readonly ConfigRepository $config;
 
     public function __construct(?ConfigRepository $config = null)
     {
         $this->config = $config ?? app('config');
+    }
+
+    /**
+     * Check whether an exception (or the PSR-7 response inside a RequestException) was already reported by this listener.
+     */
+    public static function wasReported(\Throwable $exception): bool
+    {
+        if (null === self::$reportedItems) {
+            return false;
+        }
+
+        if (isset(self::$reportedItems[$exception])) {
+            return true;
+        }
+
+        if ($exception instanceof RequestException) {
+            $psr = $exception->response->toPsrResponse();
+            if (isset(self::$reportedItems[$psr])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Record an exception or PSR-7 response as reported by this listener.
+     */
+    public static function markReported(object $item): void
+    {
+        self::$reportedItems ??= new \WeakMap();
+        self::$reportedItems[$item] = true;
     }
 
     /**
@@ -56,6 +98,7 @@ class OutboundHttpTelemetryListener
             return;
         }
 
+        self::markReported($event->exception);
         report($event->exception);
     }
 
@@ -76,10 +119,17 @@ class OutboundHttpTelemetryListener
             return;
         }
 
-        $exception = $response->serverError()
-            ? new UpstreamServerException($event->request, $response, $response->toException())
-            : new UpstreamClientException($event->request, $response, $response->toException());
+        $prevException = $response->toException();
+        self::markReported($response->toPsrResponse());
+        if (null !== $prevException) {
+            self::markReported($prevException);
+        }
 
+        $exception = $response->serverError()
+            ? new UpstreamServerException($event->request, $response, $prevException)
+            : new UpstreamClientException($event->request, $response, $prevException);
+
+        self::markReported($exception);
         report($exception);
     }
 

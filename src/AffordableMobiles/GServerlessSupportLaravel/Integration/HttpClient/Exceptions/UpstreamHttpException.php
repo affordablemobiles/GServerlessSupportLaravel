@@ -13,6 +13,21 @@ abstract class UpstreamHttpException extends HttpClientException
 {
     public const DEFAULT_SUMMARY_LENGTH = 250;
 
+    protected const SENSITIVE_QUERY_KEYS = [
+        'api_key',
+        'apikey',
+        'key',
+        'token',
+        'access_token',
+        'refresh_token',
+        'client_secret',
+        'password',
+        'pass',
+        'secret',
+        'sig',
+        'signature',
+    ];
+
     public function __construct(
         public readonly Request $request,
         public readonly Response $response,
@@ -34,6 +49,44 @@ abstract class UpstreamHttpException extends HttpClientException
         ?int $summaryTruncateAt = self::DEFAULT_SUMMARY_LENGTH,
     ): static {
         return new static($request, $response, $previous, $summaryTruncateAt);
+    }
+
+    /**
+     * Redact userinfo and sensitive query-string parameters from a URL.
+     */
+    public static function sanitizeUrl(string $url): string
+    {
+        // Strip userinfo (user:pass@)
+        $sanitized = (string) preg_replace('#^([a-z][a-z0-9+.-]*://)[^/@]+@#i', '$1[REDACTED]@', $url);
+
+        if (!str_contains($sanitized, '?')) {
+            return $sanitized;
+        }
+
+        [$base, $queryAndFragment] = explode('?', $sanitized, 2);
+        $fragment                  = '';
+        if (str_contains($queryAndFragment, '#')) {
+            [$query, $frag] = explode('#', $queryAndFragment, 2);
+            $fragment       = '#'.$frag;
+        } else {
+            $query = $queryAndFragment;
+        }
+
+        $segments = [];
+        foreach (explode('&', $query) as $segment) {
+            if ('' === $segment) {
+                continue;
+            }
+            $parts = explode('=', $segment, 2);
+            $name  = strtolower(rawurldecode($parts[0]));
+            if (\in_array($name, self::SENSITIVE_QUERY_KEYS, true)) {
+                $segments[] = $parts[0].'=[REDACTED]';
+            } else {
+                $segments[] = $segment;
+            }
+        }
+
+        return $base.'?'.implode('&', $segments).$fragment;
     }
 
     /**
@@ -62,7 +115,7 @@ abstract class UpstreamHttpException extends HttpClientException
         return [
             'http_host'   => $this->getHost(),
             'http_method' => $this->request->method(),
-            'http_url'    => $this->request->url(),
+            'http_url'    => self::sanitizeUrl($this->request->url()),
             'http_path'   => parse_url($this->request->url(), PHP_URL_PATH) ?? '/',
             'http_status' => $this->getStatus(),
         ];
@@ -70,16 +123,12 @@ abstract class UpstreamHttpException extends HttpClientException
 
     /**
      * Build the structured multi-line exception message.
-     *
-     * Line 1: Zero-cardinality signature for Google Cloud Error Reporting grouping: [<host>] <METHOD> -> <status> <reason>.
-     * Line 2: Full request URL for diagnostic inspection.
-     * Line 3+: Truncated response body summary for root-cause analysis.
      */
     protected function prepareMessage(Request $request, Response $response, ?int $truncateAt): string
     {
         $status = $response->status();
-        $url    = $request->url();
-        $host   = parse_url($url, PHP_URL_HOST) ?? 'unknown-host';
+        $url    = self::sanitizeUrl($request->url());
+        $host   = parse_url($request->url(), PHP_URL_HOST) ?? 'unknown-host';
         $method = $request->method();
         $reason = $response->reason();
 

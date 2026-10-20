@@ -30,12 +30,16 @@ class ChainAuthenticator implements RequestAuthenticatorInterface
     /**
      * Invalidate cached tokens across all child authenticators.
      */
-    public function invalidateToken(): bool
+    public function invalidateToken(?RequestInterface $request = null): bool
     {
         $invalidated = false;
 
         foreach ($this->authenticators as $authenticator) {
-            if ($authenticator instanceof AbstractOAuth2Authenticator || $authenticator instanceof WsTrustAuthenticator) {
+            if ($authenticator instanceof WsTrustAuthenticator || $authenticator instanceof self) {
+                if ($authenticator->invalidateToken($request)) {
+                    $invalidated = true;
+                }
+            } elseif ($authenticator instanceof AbstractOAuth2Authenticator) {
                 if ($authenticator->invalidateToken()) {
                     $invalidated = true;
                 }

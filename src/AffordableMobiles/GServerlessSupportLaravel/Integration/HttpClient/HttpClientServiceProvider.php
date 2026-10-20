@@ -18,6 +18,7 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Http\Client\HttpClientException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\ServiceProvider;
@@ -82,9 +83,25 @@ class HttpClientServiceProvider extends ServiceProvider
                             }
 
                             $prev = $e->getPrevious();
+                            if (null === $prev) {
+                                return false;
+                            }
 
-                            return $prev instanceof HttpClientException
-                                || $prev instanceof SoapTransportException
+                            if (OutboundHttpTelemetryListener::wasReported($prev)) {
+                                return true;
+                            }
+
+                            if ($prev instanceof SoapTransportException) {
+                                $inner = $prev->getPrevious();
+
+                                return null !== $inner && OutboundHttpTelemetryListener::wasReported($inner);
+                            }
+
+                            if ($prev instanceof RequestException) {
+                                return OutboundHttpTelemetryListener::wasReported($prev);
+                            }
+
+                            return $prev instanceof UpstreamHttpException
                                 || $prev instanceof OutboundAuthenticationException;
                         });
                     }

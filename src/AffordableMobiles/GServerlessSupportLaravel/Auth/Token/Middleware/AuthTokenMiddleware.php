@@ -18,6 +18,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\C
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\UriInterface;
@@ -93,6 +94,12 @@ class AuthTokenMiddleware
                 return $handler($request, $options);
             }
             $options['_gserverless_auth_applied'] = true;
+
+            // Ensure non-seekable request bodies are converted into seekable streams so they can be replayed on 401 retry
+            if (!$request->getBody()->isSeekable()) {
+                $buffered = (string) $request->getBody();
+                $request  = $request->withBody(Utils::streamFor($buffered));
+            }
 
             $initialRequest = $request;
             $authenticator  = $this->resolveAuthenticator($request, $options);
@@ -227,7 +234,7 @@ class AuthTokenMiddleware
         }
 
         $audienceSource = static function (UriInterface $request_uri) use ($audienceMap) {
-            $matched = UriMatcher::match($audienceMap, $request_uri);
+            $matched = self::dereferenceConfigPointer(UriMatcher::match($audienceMap, $request_uri));
 
             if (\is_array($matched)) {
                 $matchedAudience = $matched['audience'] ?? $matched['target_audience'] ?? null;
@@ -251,7 +258,7 @@ class AuthTokenMiddleware
         };
 
         $tokenTypeSource = static function (UriInterface $request_uri) use ($audienceMap) {
-            $matched = UriMatcher::match($audienceMap, $request_uri);
+            $matched = self::dereferenceConfigPointer(UriMatcher::match($audienceMap, $request_uri));
 
             if (\is_array($matched)) {
                 if (isset($matched['token_type'])) {
@@ -296,6 +303,24 @@ class AuthTokenMiddleware
         self::$retriedResponses[$response] = true;
     }
 
+    /**
+     * Dereference 'config:...' string pointers before inspecting transport/auth arrays.
+     */
+    protected static function dereferenceConfigPointer(mixed $value): mixed
+    {
+        $depth = 0;
+        while (\is_string($value) && str_starts_with($value, 'config:') && $depth < 5) {
+            ++$depth;
+            try {
+                $value = config(substr($value, 7));
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        return $value;
+    }
+
     protected function shouldRetryAuthResponse(ResponseInterface $response, RequestAuthenticatorInterface $authenticator): bool
     {
         $status = $response->getStatusCode();
@@ -327,14 +352,22 @@ class AuthTokenMiddleware
      */
     protected function resolveAuthenticator(RequestInterface $request, array &$options): ?RequestAuthenticatorInterface
     {
-        $auth = $options['outbound_auth'] ?? $options['auth'] ?? 'google_dynamic';
+        $hasOutboundAuth = \array_key_exists('outbound_auth', $options) && null !== $options['outbound_auth'];
+        $auth            = $hasOutboundAuth ? $options['outbound_auth'] : ($options['auth'] ?? 'google_dynamic');
+
+        // Leave positional Guzzle auth tuples (e.g. ['username', 'password'] from Http::withBasicAuth()) to Guzzle
+        if (!$hasOutboundAuth && \is_array($auth) && array_is_list($auth)) {
+            return null;
+        }
+
+        $auth = self::dereferenceConfigPointer($auth);
 
         // 1. Explicit RequestAuthenticatorInterface passed in options
         if ($auth instanceof RequestAuthenticatorInterface) {
             return $auth;
         }
 
-        // 2. Explicit config array passed in options
+        // 2. Explicit associative config array passed in options
         if (\is_array($auth)) {
             $this->applyTransportOptions($auth, $options);
 
@@ -356,7 +389,7 @@ class AuthTokenMiddleware
         if ('google_dynamic' === $auth) {
             $requestMap = OutboundAuth::getRequestMap();
             if (!empty($requestMap)) {
-                $matched = UriMatcher::match($requestMap, $request->getUri());
+                $matched = self::dereferenceConfigPointer(UriMatcher::match($requestMap, $request->getUri()));
                 if (null !== $matched) {
                     if (\is_array($matched)) {
                         $this->applyTransportOptions($matched, $options);
@@ -366,7 +399,7 @@ class AuthTokenMiddleware
                 }
             }
 
-            $matched = UriMatcher::match($this->audienceMap, $request->getUri());
+            $matched = self::dereferenceConfigPointer(UriMatcher::match($this->audienceMap, $request->getUri()));
 
             if (null !== $matched) {
                 if (\is_array($matched)) {
@@ -460,12 +493,16 @@ class AuthTokenMiddleware
         array $options,
         AbstractOAuth2Authenticator|ChainAuthenticator|WsTrustAuthenticator $authenticator,
     ): PromiseInterface {
-        $authenticator->invalidateToken();
+        $cleanRequest = $request->withoutHeader(self::RETRYABLE_AUTH_HEADER);
+
+        if ($authenticator instanceof WsTrustAuthenticator || $authenticator instanceof ChainAuthenticator) {
+            $authenticator->invalidateToken($cleanRequest);
+        } else {
+            $authenticator->invalidateToken();
+        }
 
         $retryOptions                  = $options;
         $retryOptions['_auth_retried'] = true;
-
-        $cleanRequest = $request->withoutHeader(self::RETRYABLE_AUTH_HEADER);
 
         if ($cleanRequest->getBody()->isSeekable()) {
             $cleanRequest->getBody()->rewind();

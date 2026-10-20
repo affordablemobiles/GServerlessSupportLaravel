@@ -20,9 +20,70 @@ class TokenCache
      */
     public static function key(array $params): string
     {
-        ksort($params);
+        $normalized = self::normalizeForKey($params);
 
-        return 'outbound_token_'.hash('sha256', serialize($params));
+        return 'outbound_token_'.hash('sha256', serialize($normalized));
+    }
+
+    /**
+     * Recursively normalize parameters into a deterministic, safely serializable structure
+     * (sorting associative arrays and converting Closures/objects into stable fingerprints).
+     */
+    public static function normalizeForKey(mixed $value): mixed
+    {
+        if (\is_array($value)) {
+            if (!array_is_list($value)) {
+                ksort($value);
+            }
+
+            $out = [];
+            foreach ($value as $k => $v) {
+                $out[$k] = self::normalizeForKey($v);
+            }
+
+            return $out;
+        }
+
+        if ($value instanceof \Closure) {
+            try {
+                $ref    = new \ReflectionFunction($value);
+                $static = self::normalizeForKey($ref->getStaticVariables());
+
+                return [
+                    '__closure' => ($ref->getFileName() ?: 'runtime').':'.$ref->getStartLine().'-'.$ref->getEndLine(),
+                    'static'    => $static,
+                ];
+            } catch (\Throwable) {
+                return '__closure:'.spl_object_id($value);
+            }
+        }
+
+        if (\is_object($value)) {
+            try {
+                $ref   = new \ReflectionObject($value);
+                $props = [];
+                foreach ($ref->getProperties() as $prop) {
+                    $propVal = $prop->getValue($value);
+                    if (\is_scalar($propVal) || null === $propVal || \is_array($propVal)) {
+                        $props[$prop->getName()] = self::normalizeForKey($propVal);
+                    }
+                }
+                ksort($props);
+
+                return [
+                    '__class' => $value::class,
+                    'props'   => $props,
+                ];
+            } catch (\Throwable) {
+                return '__object:'.$value::class.':'.spl_object_id($value);
+            }
+        }
+
+        if (\is_resource($value)) {
+            return '__resource:'.get_resource_type($value);
+        }
+
+        return $value;
     }
 
     /**

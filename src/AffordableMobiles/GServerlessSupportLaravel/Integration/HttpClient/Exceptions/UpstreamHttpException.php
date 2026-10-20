@@ -15,13 +15,20 @@ abstract class UpstreamHttpException extends HttpClientException
 
     protected const SENSITIVE_QUERY_KEYS = [
         'api_key',
+        'api-key',
+        'x-api-key',
         'apikey',
         'key',
         'token',
         'access_token',
         'refresh_token',
+        'id_token',
+        'auth_token',
         'client_secret',
+        'consumer_secret',
+        'shared_secret',
         'password',
+        'passwd',
         'pass',
         'secret',
         'sig',
@@ -77,9 +84,12 @@ abstract class UpstreamHttpException extends HttpClientException
             if ('' === $segment) {
                 continue;
             }
-            $parts = explode('=', $segment, 2);
-            $name  = strtolower(rawurldecode($parts[0]));
-            if (\in_array($name, self::SENSITIVE_QUERY_KEYS, true)) {
+            $parts       = explode('=', $segment, 2);
+            $name        = strtolower(rawurldecode($parts[0]));
+            $isSensitive = \in_array($name, self::SENSITIVE_QUERY_KEYS, true)
+                || 1 === preg_match('/(secret|password|passwd|token|api[-_]?key|signature|sig)$/i', $name);
+
+            if ($isSensitive) {
                 $segments[] = $parts[0].'=[REDACTED]';
             } else {
                 $segments[] = $segment;
@@ -87,6 +97,22 @@ abstract class UpstreamHttpException extends HttpClientException
         }
 
         return $base.'?'.implode('&', $segments).$fragment;
+    }
+
+    /**
+     * Sanitize any URLs embedded inside an arbitrary diagnostic text or exception message.
+     */
+    public static function sanitizeTextUrls(string $text): string
+    {
+        if (!str_contains($text, '://')) {
+            return $text;
+        }
+
+        return (string) preg_replace_callback(
+            '#https?://[^\s"\'<>]+#i',
+            static fn (array $m): string => self::sanitizeUrl($m[0]),
+            $text,
+        );
     }
 
     /**

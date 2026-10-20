@@ -40,6 +40,9 @@ class GuzzleRetryMiddleware
         // Retry enabled.  Toggle retry on or off per request
         'retry_enabled' => true,
 
+        // Default connect_timeout
+        'connect_timeout' => 2,
+
         // If server doesn't provide a Retry-After header, then set a default back-off delay
         // NOTE: This can either be a float, or it can be a callable that returns a (accepts count and response|null)
         'default_retry_multiplier' => 1.5,
@@ -118,6 +121,16 @@ class GuzzleRetryMiddleware
 
         if (!isset($options['first_attempt_microtime'])) {
             $options['first_attempt_microtime'] = microtime(true);
+        }
+
+        $timeout        = (int) ($options['timeout'] ?? -1);
+        $connectTimeout = (int) ($options['connect_timeout'] ?? 2);
+        if ($timeout === $connectTimeout) {
+            if ($timeout > $this->defaultOptions['connect_timeout']) {
+                $options['connect_timeout'] = $this->defaultOptions['connect_timeout'];
+            } else {
+                $options['connect_timeout'] = 0.5;
+            }
         }
 
         if (!$options['retry_enabled']) {
@@ -273,13 +286,12 @@ class GuzzleRetryMiddleware
             return false;
         }
 
-        $retryAfterHeader = (string) ($options['retry_after_header'] ?? self::RETRY_AFTER_HEADER);
-        if (!empty($options['retry_only_if_retry_after_header']) && !$response->hasHeader($retryAfterHeader)) {
+        $retryAfterMicros = $this->parseRetryAfterMicroseconds($options, $response);
+        if (!empty($options['retry_only_if_retry_after_header']) && null === $retryAfterMicros) {
             return false;
         }
 
         // If Retry-After specifies a delay that exceeds our remaining time budget, decline the retry
-        $retryAfterMicros = $this->parseRetryAfterMicroseconds($options, $response);
         if (null !== $retryAfterMicros && !empty($options['give_up_after_secs'])) {
             $giveUpAfterTime = $options['first_attempt_microtime'] + abs((int) $options['give_up_after_secs']);
             if ((microtime(true) + ($retryAfterMicros / 1e6)) >= $giveUpAfterTime) {
@@ -414,7 +426,17 @@ class GuzzleRetryMiddleware
             return $retryAfterMicros;
         }
 
-        return (float) ExponentialBackoff::calculateDelay((int) $options['retry_count']);
+        $multiplier = $options['default_retry_multiplier'] ?? 1.5;
+        if (\is_callable($multiplier)) {
+            return max(0.0, (float) ($multiplier)((int) $options['retry_count'], $response) * 1e6);
+        }
+
+        $baseDelay = (float) ExponentialBackoff::calculateDelay((int) $options['retry_count']);
+        if (is_numeric($multiplier) && 1.5 !== (float) $multiplier) {
+            return max(0.0, $baseDelay * ((float) $multiplier / 1.5));
+        }
+
+        return $baseDelay;
     }
 
     /**

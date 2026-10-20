@@ -49,9 +49,14 @@ class PayloadSignatureAuthenticator implements RequestAuthenticatorInterface
         $toSign = $body;
 
         if (null !== $this->timestampHeader && '' !== $this->timestampHeader) {
-            $timestamp = (string) time();
-            $request   = $request->withHeader($this->timestampHeader, $timestamp);
-            $toSign    = '' !== $this->bodySeparator
+            if ($request->hasHeader($this->timestampHeader)) {
+                $timestamp = $request->getHeaderLine($this->timestampHeader);
+            } else {
+                $timestamp = (string) time();
+                $request   = $request->withHeader($this->timestampHeader, $timestamp);
+            }
+
+            $toSign = '' !== $this->bodySeparator
                 ? $timestamp.$this->bodySeparator.$body
                 : $timestamp.$body;
         }
@@ -85,7 +90,11 @@ class PayloadSignatureAuthenticator implements RequestAuthenticatorInterface
 
         if ($isOpenSsl) {
             $normalizedKey = CertificateMaterializer::normalize($keyString);
-            $pkey          = openssl_pkey_get_private($normalizedKey);
+            if ('' !== $normalizedKey && !CertificateMaterializer::isPem($normalizedKey) && file_exists($normalizedKey)) {
+                $normalizedKey = (string) file_get_contents($normalizedKey);
+            }
+
+            $pkey = openssl_pkey_get_private($normalizedKey);
             if (false === $pkey) {
                 throw new SigningException('Failed to load private key for payload signing');
             }

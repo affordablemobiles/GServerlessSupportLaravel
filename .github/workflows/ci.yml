@@ -9,7 +9,7 @@ on:
       - '**'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   ci:
@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          token: ${{ steps.generate-token.outputs.token }}
 
       - name: Generate GitHub App Token
         id: generate-token
@@ -58,6 +60,15 @@ jobs:
 
       - name: Install Dependencies
         run: composer install -o --prefer-dist --no-progress
+
+      - name: Run PHP CS Fixer Auto-Formatter
+        run: make fix
+
+      - name: Commit Formatted Files
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "style: automatic php-cs-fixer formatting"
+          branch: ${{ github.head_ref || github.ref_name }}
 
       - name: Run PHP CS Fixer Linter
         run: make lint

@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\Soap;
 
-use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
-use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamClientException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamServerException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Soap\Exceptions\SoapTransportException;
-use GuzzleHttp\Psr7\Message;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
@@ -18,20 +18,27 @@ use Illuminate\Support\Facades\Http;
 
 class SoapClient extends \SoapClient
 {
-    protected ?string $lastRequestHeaders  = null;
-    protected ?string $lastResponseHeaders = null;
-    protected ?string $lastRequestBody     = null;
-    protected ?string $lastResponseBody    = null;
+    public const USER_AGENT = 'GServerlessSupportLaravel-SoapClient/1.0';
 
-    /**
-     * @var array<string,string>
-     */
-    protected array $lastSentHeadersMap = [];
+    protected ?PendingRequest $pendingRequest = null;
+
+    protected ?string $lastRequestHeaders = null;
+
+    protected ?string $lastRequestBody = null;
+
+    protected ?string $lastResponseHeaders = null;
+
+    protected ?string $lastResponseBody = null;
 
     /**
      * @var array<string,string>
      */
     protected array $lastResolvedHeaders = [];
+
+    /**
+     * @var array<string,string>
+     */
+    protected array $lastSentHeadersMap = [];
 
     /**
      * @var array<string,mixed>
@@ -46,40 +53,25 @@ class SoapClient extends \SoapClient
     /**
      * @var array<string,mixed>
      */
-    protected array $httpOptions = [];
+    protected array $transportOptions = [];
 
-    protected ?RequestAuthenticatorInterface $outboundAuth = null;
+    protected ?int $timeout = null;
 
-    /**
-     * @var null|array<string,mixed>
-     */
-    protected ?array $clientCert = null;
-
-    protected float|int|null $timeout        = null;
-    protected float|int|null $connectTimeout = null;
-
-    protected ?PendingRequest $pendingRequest = null;
+    protected ?int $connectTimeout = null;
 
     /**
-     * @param null|string         $wsdl           WSDL file path, remote URL, or null for WSDL-less mode
-     * @param array<string,mixed> $options        SoapClient options (can include 'outbound_auth', 'client_cert', 'http_options', etc.)
-     * @param null|PendingRequest $pendingRequest Optional pre-configured Laravel HTTP PendingRequest
+     * @param null|string         $wsdl           URL or local path to WSDL file, or null for non-WSDL mode
+     * @param array<string,mixed> $options        Standard PHP SoapClient options plus Guzzle/Http transport options
+     * @param null|PendingRequest $pendingRequest Optional pre-configured Laravel PendingRequest
      */
     public function __construct(?string $wsdl, array $options = [], ?PendingRequest $pendingRequest = null)
     {
-        $this->pendingRequest = $pendingRequest ?? ($options['pending_request'] ?? null);
-        unset($options['pending_request']);
+        $this->pendingRequest = null !== $pendingRequest ? clone $pendingRequest : null;
 
-        // Extract custom configuration options before parent constructor
         $this->extractCustomOptions($options);
-
-        $options['trace']      ??= true;
-        $options['exceptions'] ??= true;
-
-        // Configure serverless WSDL caching in tmpfs by default
         $this->configureWsdlCache($options);
 
-        // Intercept remote WSDL URLs and fetch via HTTP client (inheriting auth, mTLS, timeouts, and options)
+        // If WSDL is a remote URL and we have proxy/mTLS/auth options, fetch and cache it via Http client
         if (null !== $wsdl && (str_starts_with($wsdl, 'http://') || str_starts_with($wsdl, 'https://'))) {
             $wsdl = $this->resolveRemoteWsdl($wsdl, $options);
         }
@@ -88,23 +80,16 @@ class SoapClient extends \SoapClient
     }
 
     /**
-     * Intercept and execute the SOAP HTTP request via Laravel's Http client.
-     *
-     * @param string   $request  SOAP XML request envelope
-     * @param string   $location Destination endpoint URL
-     * @param string   $action   SOAPAction URI
-     * @param int      $version  SOAP version (SOAP_1_1 or SOAP_1_2)
-     * @param bool|int $oneWay   Whether to ignore the response (one-way operation)
+     * Intercept SOAP XML execution and route it through Laravel's Http client pipeline.
      */
-    public function __doRequest(
-        string $request,
-        string $location,
-        string $action,
-        int $version,
-        bool|int $oneWay = false,
-    ): ?string {
-        $contentType               = $this->resolveContentType($action, $version);
-        $headers                   = $this->resolveHeaders($action, $version, $contentType);
+    public function __doRequest(string $request, string $location, string $action, int $version, bool $oneWay = false): ?string
+    {
+        $this->lastRequestBody     = $request;
+        $this->lastResponseHeaders = null;
+        $this->lastResponseBody    = null;
+
+        $contentType              = $this->resolveContentType($action, $version);
+        $headers                  = $this->resolveHeaders($action, $version, $contentType);
         $this->lastResolvedHeaders = $headers;
 
         $pendingRequest = $this->buildPendingRequest()
@@ -112,58 +97,35 @@ class SoapClient extends \SoapClient
             ->withBody($request, $contentType)
         ;
 
-        $this->lastRequestBody = $request;
-
         try {
-            $response = $pendingRequest->send('POST', $location);
+            /** @var Response $response */
+            $response = $pendingRequest->post($location);
         } catch (ConnectionException $e) {
-            $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
-
-            throw new SoapTransportException(
-                \sprintf('Could not connect to SOAP host [%s]: %s', $host, $e->getMessage()),
-                'HTTP',
-                $e
-            );
-        } catch (\Throwable $e) {
-            $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
-
-            throw new SoapTransportException(
-                \sprintf('SOAP request to [%s] failed: %s', $host, $e->getMessage()),
-                'HTTP',
-                $e
-            );
+            throw SoapTransportException::fromConnectionException($location, $action, $e);
         }
 
-        // Record wire headers for __getLastRequestHeaders(), __getLastResponseHeaders(), and getLastRequestHeader()
         $this->recordWireMetadata($response, $location);
 
-        if ((bool) $oneWay) {
+        if ($oneWay) {
             return '';
         }
 
-        $status = $response->status();
-        $body   = $response->body();
+        $body = $response->body();
 
-        // 2xx Success: return XML payload to ext-soap engine
-        if ($response->successful()) {
-            return $body;
+        // If HTTP 500 contains a valid SOAP <Fault>, return the XML so ext-soap can parse and throw a native SoapFault
+        if ($response->failed()) {
+            if (500 === $response->status() && $this->containsSoapFault($body)) {
+                return $body;
+            }
+
+            $prev = $response->serverError()
+                ? new UpstreamServerException($response->transferStats?->getRequest() ? new \Illuminate\Http\Client\Request($response->transferStats->getRequest()) : new \Illuminate\Http\Client\Request(new \GuzzleHttp\Psr7\Request('POST', $location, $headers, $request)), $response)
+                : new UpstreamClientException($response->transferStats?->getRequest() ? new \Illuminate\Http\Client\Request($response->transferStats->getRequest()) : new \Illuminate\Http\Client\Request(new \GuzzleHttp\Psr7\Request('POST', $location, $headers, $request)), $response);
+
+            throw SoapTransportException::fromHttpResponse($location, $action, $response->status(), $body, $prev);
         }
 
-        // SOAP Fault Envelope on HTTP 500 (or 400 in SOAP 1.2):
-        // Return body so ext-soap parses the fault and throws a typed \SoapFault
-        if ($this->isSoapFaultXml($body)) {
-            return $body;
-        }
-
-        // Non-SOAP error response (e.g. HTML 502/503/504 gateway crash, 401/403 auth rejection)
-        $host    = parse_url($location, PHP_URL_HOST)                    ?? 'unknown-host';
-        $summary = Message::bodySummary($response->toPsrResponse(), 250) ?? 'No response body';
-
-        throw new SoapTransportException(
-            \sprintf('[%s] SOAP request failed with HTTP %d %s: %s', $host, $status, $response->reason(), $summary),
-            'HTTP',
-            $response->toException()
-        );
+        return $body;
     }
 
     public function __getLastRequest(): ?string
@@ -171,27 +133,74 @@ class SoapClient extends \SoapClient
         return $this->lastRequestBody ?? parent::__getLastRequest();
     }
 
+    public function __getLastRequestHeaders(): ?string
+    {
+        return $this->lastRequestHeaders ?? parent::__getLastRequestHeaders();
+    }
+
     public function __getLastResponse(): ?string
     {
         return $this->lastResponseBody ?? parent::__getLastResponse();
     }
 
-    public function __getLastRequestHeaders(): ?string
-    {
-        return $this->lastRequestHeaders;
-    }
-
     public function __getLastResponseHeaders(): ?string
     {
-        return $this->lastResponseHeaders;
+        return $this->lastResponseHeaders ?? parent::__getLastResponseHeaders();
     }
 
     /**
-     * Get the value of a specific HTTP header sent on the last SOAP request (case-insensitive).
+     * Retrieve a specific HTTP header value sent on the most recent SOAP request (case-insensitive).
      */
     public function getLastRequestHeader(string $name): ?string
     {
         return $this->lastSentHeadersMap[strtolower($name)] ?? null;
+    }
+
+    /**
+     * Fluent helper to set outbound authentication on the underlying PendingRequest.
+     */
+    public function withOutboundAuth(mixed $auth): self
+    {
+        $this->ensurePendingRequest()->withOutboundAuth($auth);
+
+        return $this;
+    }
+
+    /**
+     * Fluent helper to attach mTLS client certificates on the underlying PendingRequest.
+     */
+    public function withClientCert(
+        array|string $cert,
+        null|array|string $key = null,
+        ?string $certPassword = null,
+        ?string $keyPassword = null,
+        bool $inMemory = true,
+    ): self {
+        $this->ensurePendingRequest()->withClientCert($cert, $key, $certPassword, $keyPassword, $inMemory);
+
+        return $this;
+    }
+
+    /**
+     * Fluent helper to add custom HTTP headers to the SOAP request.
+     *
+     * @param array<string,mixed> $headers
+     */
+    public function withHeaders(array $headers): self
+    {
+        $this->customHeaders = array_merge($this->customHeaders, $headers);
+
+        return $this;
+    }
+
+    /**
+     * Fluent helper to add a single custom HTTP header to the SOAP request.
+     */
+    public function withHeader(string $name, mixed $value): self
+    {
+        $this->customHeaders[$name] = $value;
+
+        return $this;
     }
 
     /**
@@ -215,6 +224,8 @@ class SoapClient extends \SoapClient
                         : new \SoapVar(HeaderValueResolver::resolve($v), XSD_ANYTYPE);
                 }
                 $data = $wrapped;
+            } elseif (null !== $data && !$data instanceof \SoapVar && !$data instanceof \stdClass) {
+                $data = HeaderValueResolver::resolve($data);
             }
             $this->soapHeaders[] = new \SoapHeader($namespaceOrHeader, (string) $name, $data, $mustUnderstand);
         }
@@ -277,11 +288,13 @@ class SoapClient extends \SoapClient
             );
         }
 
-        return $this->withSoapHeader(new \SoapHeader($wsseNs, 'Security', new \SoapVar($xml, XSD_ANYXML)));
+        $securityVar = new \SoapVar($xml, XSD_ANYXML);
+
+        return $this->withSoapHeader(new \SoapHeader($wsseNs, 'Security', $securityVar));
     }
 
     /**
-     * Get the configured SOAP headers array.
+     * Return all configured SOAP headers.
      *
      * @return array<\SoapHeader>
      */
@@ -291,74 +304,9 @@ class SoapClient extends \SoapClient
     }
 
     /**
-     * Add custom HTTP headers to outgoing SOAP requests.
-     *
-     * @param array<string,mixed> $headers
+     * Fluent helper to set request timeout in seconds.
      */
-    public function withHeaders(array $headers): self
-    {
-        $this->customHeaders = array_merge($this->customHeaders, $headers);
-
-        return $this;
-    }
-
-    /**
-     * Set a single custom HTTP header.
-     */
-    public function withHeader(string $name, mixed $value): self
-    {
-        $this->customHeaders[$name] = $value;
-
-        return $this;
-    }
-
-    /**
-     * Set outbound authentication for the SOAP client.
-     */
-    public function withOutboundAuth(mixed $auth): self
-    {
-        $this->outboundAuth = OutboundAuth::fromConfig($auth);
-
-        return $this;
-    }
-
-    /**
-     * Set mutual TLS client certificate.
-     */
-    public function withClientCert(
-        array|string $cert,
-        array|string|null $key = null,
-        ?string $certPassword = null,
-        ?string $keyPassword = null,
-        bool $inMemory = true,
-    ): self {
-        $this->clientCert = [
-            'cert'         => $cert,
-            'key'          => $key,
-            'certPassword' => $certPassword,
-            'keyPassword'  => $keyPassword,
-            'inMemory'     => $inMemory,
-        ];
-
-        return $this;
-    }
-
-    /**
-     * Set underlying Guzzle HTTP options (proxy, verify, etc.).
-     *
-     * @param array<string,mixed> $options
-     */
-    public function withHttpOptions(array $options): self
-    {
-        $this->httpOptions = array_merge($this->httpOptions, $options);
-
-        return $this;
-    }
-
-    /**
-     * Set request timeout in seconds.
-     */
-    public function withTimeout(float|int $seconds): self
+    public function timeout(int $seconds): self
     {
         $this->timeout = $seconds;
 
@@ -366,9 +314,9 @@ class SoapClient extends \SoapClient
     }
 
     /**
-     * Set connection timeout in seconds.
+     * Fluent helper to set connection timeout in seconds.
      */
-    public function withConnectTimeout(float|int $seconds): self
+    public function connectTimeout(int $seconds): self
     {
         $this->connectTimeout = $seconds;
 
@@ -376,7 +324,52 @@ class SoapClient extends \SoapClient
     }
 
     /**
-     * Build the Laravel HTTP PendingRequest applying auth, cert, timeouts, and options.
+     * Fluent helper to set additional Guzzle options.
+     *
+     * @param array<string,mixed> $options
+     */
+    public function withOptions(array $options): self
+    {
+        $this->transportOptions = array_replace_recursive($this->transportOptions, $options);
+
+        return $this;
+    }
+
+    /**
+     * Build the Content-Type header according to SOAP 1.1 (RFC 2616 / W3C SOAP 1.1) or SOAP 1.2 (RFC 3902).
+     */
+    protected function resolveContentType(string $action, int $version): string
+    {
+        if (SOAP_1_2 === $version) {
+            return '' !== $action
+                ? \sprintf('application/soap+xml; charset=utf-8; action="%s"', $action)
+                : 'application/soap+xml; charset=utf-8';
+        }
+
+        return 'text/xml; charset=utf-8';
+    }
+
+    /**
+     * Build the HTTP headers array for the SOAP request.
+     *
+     * @return array<string,string>
+     */
+    protected function resolveHeaders(string $action, int $version, string $contentType): array
+    {
+        $headers = [
+            'User-Agent'   => self::USER_AGENT,
+            'Content-Type' => $contentType,
+        ];
+
+        if (SOAP_1_1 === $version) {
+            $headers['SOAPAction'] = \sprintf('"%s"', $action);
+        }
+
+        return array_merge($headers, HeaderValueResolver::resolveAll($this->customHeaders));
+    }
+
+    /**
+     * Build a fresh PendingRequest for the current SOAP call.
      */
     protected function buildPendingRequest(): PendingRequest
     {
@@ -386,9 +379,20 @@ class SoapClient extends \SoapClient
                 'version' => 1.1,
             ]);
 
-        if (!empty($this->httpOptions)) {
-            $pending->withOptions($this->httpOptions);
+        $options = $this->transportOptions;
+        $options['version'] ??= 1.1;
+
+        if (!empty($options['resolve'])) {
+            $curlResolve = \defined('CURLOPT_RESOLVE') ? CURLOPT_RESOLVE : 10203;
+            $options['curl'] ??= [];
+            $options['curl'][$curlResolve] = array_values(array_unique(array_merge(
+                (array) ($options['curl'][$curlResolve] ?? []),
+                (array) $options['resolve']
+            )));
+            unset($options['resolve']);
         }
+
+        $pending->withOptions($options);
 
         if (null !== $this->timeout) {
             $pending->timeout($this->timeout);
@@ -398,58 +402,49 @@ class SoapClient extends \SoapClient
             $pending->connectTimeout($this->connectTimeout);
         }
 
-        if (null !== $this->outboundAuth) {
-            $pending->withOutboundAuth($this->outboundAuth);
-        }
-
-        if (null !== $this->clientCert) {
-            $pending->withClientCert(
-                cert: $this->clientCert['cert']                 ?? $this->clientCert[0] ?? '',
-                key: $this->clientCert['key']                   ?? $this->clientCert['ssl_key'] ?? $this->clientCert[1] ?? null,
-                certPassword: $this->clientCert['certPassword'] ?? $this->clientCert['cert_password'] ?? null,
-                keyPassword: $this->clientCert['keyPassword']   ?? $this->clientCert['key_password'] ?? null,
-                inMemory: (bool) ($this->clientCert['inMemory'] ?? $this->clientCert['in_memory'] ?? true),
-            );
-        }
-
-        if (!empty($this->customHeaders)) {
-            $pending->withHeaders(HeaderValueResolver::resolveAll($this->customHeaders));
-        }
-
         return $pending;
     }
 
     /**
-     * Extract custom options before invoking the parent constructor.
+     * Ensure $this->pendingRequest is initialized.
+     */
+    protected function ensurePendingRequest(): PendingRequest
+    {
+        if (null === $this->pendingRequest) {
+            $this->pendingRequest = Http::withOptions(['version' => 1.1]);
+        }
+
+        return $this->pendingRequest;
+    }
+
+    /**
+     * Extract custom Guzzle/Http options from the SoapClient $options array before passing to parent::__construct().
      *
      * @param array<string,mixed> $options
      */
     protected function extractCustomOptions(array &$options): void
     {
+        if (isset($options['connection_timeout'])) {
+            $this->connectTimeout = (int) $options['connection_timeout'];
+        }
+
+        if (isset($options['connect_timeout'])) {
+            $this->connectTimeout = (int) $options['connect_timeout'];
+            unset($options['connect_timeout']);
+        }
+
+        if (isset($options['timeout'])) {
+            $this->timeout = (int) $options['timeout'];
+            unset($options['timeout']);
+        }
+
         if (isset($options['outbound_auth'])) {
             $this->withOutboundAuth($options['outbound_auth']);
             unset($options['outbound_auth']);
         }
 
-        if (isset($options['client_cert'])) {
-            if (\is_array($options['client_cert'])) {
-                $this->clientCert = $options['client_cert'];
-            }
-            unset($options['client_cert']);
-        } elseif (isset($options['mtls'])) {
-            if (\is_array($options['mtls'])) {
-                $this->clientCert = $options['mtls'];
-            }
-            unset($options['mtls']);
-        }
-
-        if (isset($options['http_options'])) {
-            $this->withHttpOptions((array) $options['http_options']);
-            unset($options['http_options']);
-        }
-
-        if (isset($options['headers'])) {
-            $this->withHeaders((array) $options['headers']);
+        if (isset($options['headers']) && \is_array($options['headers'])) {
+            $this->withHeaders($options['headers']);
             unset($options['headers']);
         }
 
@@ -458,55 +453,47 @@ class SoapClient extends \SoapClient
             unset($options['soap_headers']);
         }
 
-        if (isset($options['timeout'])) {
-            $this->timeout = $options['timeout'];
-            unset($options['timeout']);
+        if (isset($options['cert'])) {
+            $this->withClientCert(
+                $options['cert'],
+                $options['ssl_key']       ?? $options['key'] ?? null,
+                $options['cert_password'] ?? $options['passphrase'] ?? null,
+                $options['key_password']  ?? null,
+                (bool) ($options['in_memory_cert'] ?? true),
+            );
+            unset($options['cert'], $options['ssl_key'], $options['key'], $options['cert_password'], $options['key_password'], $options['in_memory_cert']);
         }
 
-        if (isset($options['connect_timeout'])) {
-            $this->connectTimeout = $options['connect_timeout'];
-            unset($options['connect_timeout']);
+        foreach (['proxy', 'verify', 'curl', 'resolve'] as $transportKey) {
+            if (isset($options[$transportKey])) {
+                $this->transportOptions[$transportKey] = $options[$transportKey];
+                unset($options[$transportKey]);
+            }
         }
+
+        // Convert Guzzle-style proxy string into SoapClient proxy_host / proxy_port for initial WSDL loading if needed
+        if (isset($this->transportOptions['proxy']) && \is_string($this->transportOptions['proxy']) && !isset($options['proxy_host'])) {
+            $proxyUrl = $this->transportOptions['proxy'];
+            if (!str_contains($proxyUrl, '://')) {
+                $proxyUrl = 'http://'.$proxyUrl;
+            }
+            $parsedHost = parse_url($proxyUrl, PHP_URL_HOST);
+            $parsedPort = parse_url($proxyUrl, PHP_URL_PORT);
+            if (!empty($parsedHost)) {
+                $options['proxy_host'] = $parsedHost;
+            }
+            if (!empty($parsedPort)) {
+                $options['proxy_port'] = (int) $parsedPort;
+            }
+        }
+
+        // Always enable trace so __getLastRequest / __getLastResponse work consistently
+        $options['trace']      ??= true;
+        $options['exceptions'] ??= true;
     }
 
     /**
-     * Resolve the Content-Type header string based on SOAP version.
-     */
-    protected function resolveContentType(string $action, int $version): string
-    {
-        if (SOAP_1_2 === $version) {
-            return '' !== $action
-                ? \sprintf('application/soap+xml; charset=utf-8; action="%s"', trim($action, '"'))
-                : 'application/soap+xml; charset=utf-8';
-        }
-
-        return 'text/xml; charset=utf-8';
-    }
-
-    /**
-     * Resolve headers for the SOAP request.
-     *
-     * @return array<string,string>
-     */
-    protected function resolveHeaders(string $action, int $version, string $contentType): array
-    {
-        $headers = [
-            'Content-Type'  => $contentType,
-            'Expect'        => '', // Disable Expect: 100-continue stalls
-            'X-Rpc-System'  => 'soap',
-            'X-Soap-Action' => $action,
-        ];
-
-        // SOAP 1.1 requires SOAPAction header (double-quoted per RFC 2616 / W3C spec)
-        if (SOAP_1_2 !== $version) {
-            $headers['SOAPAction'] = '"'.trim($action, '"').'"';
-        }
-
-        return array_merge($headers, HeaderValueResolver::resolveAll($this->customHeaders));
-    }
-
-    /**
-     * Configure WSDL caching directory in tmpfs.
+     * Configure PHP's native WSDL disk cache directory inside the serverless tmpfs path.
      *
      * @param array<string,mixed> $options
      */
@@ -536,197 +523,152 @@ class SoapClient extends \SoapClient
     }
 
     /**
-     * Download and cache remote WSDL via HTTP client (inheriting proxy, auth, and retries).
+     * Fetch remote WSDL through the configured Http client (supporting mTLS, proxies, and OutboundAuth)
+     * and cache it to a content-addressed file on disk.
      *
      * @param array<string,mixed> $options
      */
     protected function resolveRemoteWsdl(string $wsdlUrl, array $options): string
     {
-        $hash    = hash('sha256', $wsdlUrl);
-        $baseDir = (string) config('gserverlesssupport.system_cache_path', CertificateMaterializer::DEFAULT_SYSTEM_CACHE_PATH);
-        $dir     = $baseDir.'/wsdl';
+        $cacheNone = \defined('WSDL_CACHE_NONE') ? WSDL_CACHE_NONE : 0;
+        $useCache  = ($options['cache_wsdl'] ?? 3) !== $cacheNone;
 
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0o700, true);
+        $baseDir = (string) config(
+            'gserverlesssupport.system_cache_path',
+            CertificateMaterializer::DEFAULT_SYSTEM_CACHE_PATH
+        ).'/wsdl';
+
+        if (!is_dir($baseDir)) {
+            @mkdir($baseDir, 0o700, true);
         }
 
-        $cachedFile = $dir.'/wsdl_'.$hash.'.wsdl';
+        $hash       = hash('sha256', $wsdlUrl);
+        $targetFile = $baseDir.'/wsdl_'.$hash.'.xml';
 
-        if (!file_exists($cachedFile)) {
+        if ($useCache && file_exists($targetFile) && (time() - (int) filemtime($targetFile)) < 3600) {
+            return $targetFile;
+        }
+
+        try {
             $request = $this->buildPendingRequest();
 
             if (isset($options['proxy'])) {
                 $request->withOptions(['proxy' => $options['proxy']]);
             }
-            if (isset($options['verify'])) {
-                $request->withOptions(['verify' => $options['verify']]);
-            }
-            if (isset($options['cert'])) {
-                $request->withOptions(['cert' => $options['cert']]);
-            }
-            if (isset($options['ssl_key'])) {
-                $request->withOptions(['ssl_key' => $options['ssl_key']]);
-            }
 
             $response = $request->get($wsdlUrl);
 
-            if (!$response->successful()) {
-                throw new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', $wsdlUrl, $response->status()));
+            if ($response->successful() && '' !== trim($response->body())) {
+                $tempFile = $targetFile.'.'.bin2hex(random_bytes(8)).'.tmp';
+                file_put_contents($tempFile, $response->body());
+                @chmod($tempFile, 0o600);
+                @rename($tempFile, $targetFile);
+
+                return $targetFile;
             }
 
-            $body = $response->body();
-
-            // Rewrite relative schemaLocation and location attributes in <import> and <include>
-            $body = (string) preg_replace_callback(
-                '/(<(?:[a-zA-Z0-9_-]+:)?(?:import|include)\b[^>]*\b(?:schemaLocation|location)=["\'])([^"\']+)(["\'])/i',
-                function (array $matches) use ($wsdlUrl): string {
-                    $resolved = $this->resolveRelativeUrl($wsdlUrl, $matches[2]);
-
-                    return $matches[1].$resolved.$matches[3];
-                },
-                $body
+            if ($response->failed()) {
+                throw new \SoapFault(
+                    'WSDL',
+                    \sprintf('SOAP-ERROR: Parsing WSDL: Couldn\'t load from \'%s\' : HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status())
+                );
+            }
+        } catch (\SoapFault $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            throw new \SoapFault(
+                'WSDL',
+                \sprintf('SOAP-ERROR: Parsing WSDL: Couldn\'t load from \'%s\' : %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), $e->getMessage())
             );
-
-            $temp = $cachedFile.'.'.bin2hex(random_bytes(8)).'.tmp';
-            file_put_contents($temp, $body);
-            @chmod($temp, 0o600);
-            @rename($temp, $cachedFile);
         }
 
-        return $cachedFile;
+        return $wsdlUrl;
     }
 
     /**
-     * Resolve a relative schemaLocation or import URL against the base WSDL URL.
-     */
-    protected function resolveRelativeUrl(string $baseUrl, string $relative): string
-    {
-        if (str_starts_with($relative, 'http://') || str_starts_with($relative, 'https://')) {
-            return $relative;
-        }
-
-        $parts  = parse_url($baseUrl);
-        $scheme = $parts['scheme'] ?? 'https';
-        $host   = $parts['host']   ?? '';
-        $port   = isset($parts['port']) ? ':'.$parts['port'] : '';
-        $path   = $parts['path']   ?? '/';
-
-        if (str_starts_with($relative, '//')) {
-            return $scheme.':'.$relative;
-        }
-
-        if (str_starts_with($relative, '/')) {
-            return \sprintf('%s://%s%s%s', $scheme, $host, $port, $relative);
-        }
-
-        $dir = \dirname($path);
-        if ('.' === $dir || '/' === $dir) {
-            $dir = '';
-        }
-
-        $combinedPath = ('' !== $dir ? $dir.'/' : '/').$relative;
-        $segments     = [];
-        foreach (explode('/', $combinedPath) as $seg) {
-            if ('' === $seg || '.' === $seg) {
-                continue;
-            }
-            if ('..' === $seg) {
-                array_pop($segments);
-            } else {
-                $segments[] = $seg;
-            }
-        }
-
-        return \sprintf('%s://%s%s/%s', $scheme, $host, $port, implode('/', $segments));
-    }
-
-    /**
-     * Check if a response body contains a SOAP Fault XML envelope.
-     */
-    protected function isSoapFaultXml(?string $body): bool
-    {
-        if (empty($body)) {
-            return false;
-        }
-
-        return 1 === preg_match('/<([a-zA-Z0-9_-]+:)?Fault[>\s]/i', $body);
-    }
-
-    /**
-     * Record wire headers and body for last request and response tracking.
+     * Record wire-level request and response headers and bodies for debugging (__getLast* methods and getLastRequestHeader).
      */
     protected function recordWireMetadata(Response $response, string $location): void
     {
-        $psrResponse     = $response->toPsrResponse();
-        $sentRequest     = AuthTokenMiddleware::getSentRequest($psrResponse);
-        $transferRequest = $response->transferStats?->getRequest();
-        $psrRequest      = $sentRequest ?? $transferRequest;
+        $this->lastResponseBody = $response->body();
 
-        if (null !== $psrRequest) {
-            $this->lastRequestBody = (string) $psrRequest->getBody();
-        }
+        $psrResponse = $response->toPsrResponse();
+        $respLines   = [
+            \sprintf(
+                'HTTP/%s %d %s',
+                $psrResponse->getProtocolVersion(),
+                $psrResponse->getStatusCode(),
+                $psrResponse->getReasonPhrase()
+            ),
+        ];
 
-        // 1. Response wire formatting
-        $statusLine = \sprintf(
-            "HTTP/%s %d %s\r\n",
-            $psrResponse->getProtocolVersion(),
-            $response->status(),
-            $response->reason()
-        );
-
-        $resHeaders = '';
         foreach ($psrResponse->getHeaders() as $name => $values) {
-            foreach ($values as $val) {
-                $resHeaders .= \sprintf("%s: %s\r\n", $name, $val);
+            foreach ($values as $value) {
+                $respLines[] = \sprintf('%s: %s', $name, $value);
             }
         }
+        $this->lastResponseHeaders = implode("\r\n", $respLines)."\r\n";
 
-        $this->lastResponseHeaders = $statusLine.$resHeaders;
-        $this->lastResponseBody    = $response->body();
-
-        // 2. Sent headers map (case-insensitive)
         $this->lastSentHeadersMap = [];
         foreach ($this->lastResolvedHeaders as $name => $val) {
             $this->lastSentHeadersMap[strtolower((string) $name)] = (string) $val;
         }
 
-        if (null !== $transferRequest) {
-            foreach ($transferRequest->getHeaders() as $name => $values) {
+        $sentRequest = AuthTokenMiddleware::getSentRequest($psrResponse);
+        $psrRequest  = $response->transferStats?->getRequest() ?? $sentRequest;
+
+        if (null !== $psrRequest) {
+            foreach ($psrRequest->getHeaders() as $name => $values) {
                 $this->lastSentHeadersMap[strtolower((string) $name)] = implode(', ', $values);
             }
         }
 
-        if (null !== $sentRequest) {
+        if (null !== $sentRequest && $sentRequest !== $psrRequest) {
             foreach ($sentRequest->getHeaders() as $name => $values) {
                 $this->lastSentHeadersMap[strtolower((string) $name)] = implode(', ', $values);
             }
         }
 
-        // 3. Request wire formatting
-        if (null !== $psrRequest) {
-            $reqLine = \sprintf(
-                "%s %s HTTP/%s\r\n",
-                $psrRequest->getMethod(),
-                $psrRequest->getRequestTarget(),
-                $psrRequest->getProtocolVersion()
-            );
+        $headerSource = $sentRequest ?? $psrRequest;
+        if (null !== $headerSource) {
+            $reqLines = [
+                \sprintf(
+                    '%s %s HTTP/%s',
+                    $headerSource->getMethod(),
+                    $headerSource->getRequestTarget(),
+                    $headerSource->getProtocolVersion()
+                ),
+            ];
 
-            $reqHeaders = '';
-            foreach ($psrRequest->getHeaders() as $name => $values) {
-                foreach ($values as $val) {
-                    $reqHeaders .= \sprintf("%s: %s\r\n", $name, $val);
+            foreach ($headerSource->getHeaders() as $name => $values) {
+                foreach ($values as $value) {
+                    $reqLines[] = \sprintf('%s: %s', $name, $value);
                 }
             }
-
-            $this->lastRequestHeaders = $reqLine.$reqHeaders;
+            $this->lastRequestHeaders = implode("\r\n", $reqLines)."\r\n";
         } else {
-            $parsedPath = parse_url($location, PHP_URL_PATH) ?? '/';
-            $query      = parse_url($location, PHP_URL_QUERY);
-            if (null !== $query && '' !== $query) {
-                $parsedPath .= '?'.$query;
+            $path     = parse_url($location, PHP_URL_PATH) ?: '/';
+            $host     = parse_url($location, PHP_URL_HOST) ?: 'localhost';
+            $reqLines = [
+                \sprintf('POST %s HTTP/1.1', $path),
+                \sprintf('Host: %s', $host),
+            ];
+            foreach ($this->lastSentHeadersMap as $name => $val) {
+                $reqLines[] = \sprintf('%s: %s', $name, $val);
             }
-
-            $this->lastRequestHeaders = \sprintf("POST %s HTTP/1.1\r\nHost: %s\r\n", $parsedPath, parse_url($location, PHP_URL_HOST) ?? '');
+            $this->lastRequestHeaders = implode("\r\n", $reqLines)."\r\n";
         }
+    }
+
+    /**
+     * Check if an HTTP 500 response body is a SOAP Fault XML envelope.
+     */
+    protected function containsSoapFault(string $body): bool
+    {
+        if ('' === trim($body)) {
+            return false;
+        }
+
+        return 1 === preg_match('/<([a-zA-Z0-9_-]+:)?Fault(\s|>)/i', $body);
     }
 }

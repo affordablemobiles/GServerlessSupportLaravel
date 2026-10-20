@@ -240,7 +240,7 @@ class OutboundHttpTelemetryListener
                 }
 
                 $unprefixed = $stripPrefix($rawCode);
-                if (1 === preg_match('/^(Client|Sender|FailedAuthentication|Validation|Invalid)(\b|\.)/i', $unprefixed)) {
+                if (1 === preg_match('/^(Client|Sender|FailedAuthentication|ExpiredSecurityToken|InvalidSecurityToken|Validation|Invalid)(\b|\.)/i', $unprefixed)) {
                     return true;
                 }
             }

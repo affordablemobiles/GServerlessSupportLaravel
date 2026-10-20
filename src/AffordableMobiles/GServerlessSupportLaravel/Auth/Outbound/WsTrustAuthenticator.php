@@ -7,6 +7,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\TokenExchangeException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use GuzzleHttp\Psr7\Utils;
@@ -52,8 +53,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         protected readonly string $soapAction = self::DEFAULT_SOAP_ACTION,
         protected readonly string $trustNamespace = self::DEFAULT_TRUST_NS,
         protected readonly string $wsseNamespace = self::DEFAULT_WSSE_NS,
-        protected readonly array|string|null $cert = null,
-        protected readonly array|string|null $key = null,
+        protected readonly null|array|string $cert = null,
+        protected readonly null|array|string $key = null,
         protected readonly ?string $certPassword = null,
         protected readonly bool $inMemoryCert = true,
         protected readonly array $stsClientOptions = [],
@@ -240,10 +241,11 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
 
         $clientOptions['_gserverless_auth_applied'] = true;
 
-        $pendingRequest = Http::withOptions($clientOptions);
+        $sanitizedStsUrl = UpstreamHttpException::sanitizeUrl($this->stsUrl);
+        $pendingRequest  = Http::withOptions($clientOptions);
 
         $useWsdl = null !== $this->stsWsdl
-            && ''       !== $this->stsWsdl
+            && '' !== $this->stsWsdl
             && (file_exists($this->stsWsdl) || str_starts_with($this->stsWsdl, 'http://') || str_starts_with($this->stsWsdl, 'https://'));
 
         if ($useWsdl) {
@@ -273,10 +275,10 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                 throw new TokenExchangeException(
-                    message: \sprintf("[%s] SOAP %s -> STS Token Exchange Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsOperation, $this->stsUrl, $e->getMessage()),
+                    message: \sprintf("[%s] SOAP %s -> STS Token Exchange Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsOperation, $sanitizedStsUrl, $e->getMessage()),
                     code: (int) $e->getCode(),
                     previous: $e,
-                    tokenEndpoint: $this->stsUrl,
+                    tokenEndpoint: $sanitizedStsUrl,
                 );
             }
         } else {
@@ -296,9 +298,9 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                     $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                     throw new TokenExchangeException(
-                        message: \sprintf("[%s] POST -> %d %s\nURL: %s\nResponse summary:\n%s", $host, $response->status(), $response->reason(), $this->stsUrl, substr($response->body(), 0, 250)),
+                        message: \sprintf("[%s] POST -> %d %s\nURL: %s\nResponse summary:\n%s", $host, $response->status(), $response->reason(), $sanitizedStsUrl, substr($response->body(), 0, 250)),
                         code: $response->status(),
-                        tokenEndpoint: $this->stsUrl,
+                        tokenEndpoint: $sanitizedStsUrl,
                         response: $response->toPsrResponse(),
                     );
                 }
@@ -310,10 +312,10 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                 throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> STS Connection Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsUrl, $e->getMessage()),
+                    message: \sprintf("[%s] POST -> STS Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedStsUrl, $e->getMessage()),
                     code: (int) $e->getCode(),
                     previous: $e,
-                    tokenEndpoint: $this->stsUrl,
+                    tokenEndpoint: $sanitizedStsUrl,
                 );
             }
         }
@@ -418,10 +420,12 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
      */
     protected function extractSecurityTokenXml(string $rawXmlResponse): string
     {
+        $sanitizedStsUrl = UpstreamHttpException::sanitizeUrl($this->stsUrl);
+
         if ('' === trim($rawXmlResponse)) {
             throw new TokenExchangeException(
                 message: \sprintf('[%s] STS returned empty response body', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
-                tokenEndpoint: $this->stsUrl,
+                tokenEndpoint: $sanitizedStsUrl,
             );
         }
 
@@ -434,7 +438,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         if (!$loaded) {
             throw new TokenExchangeException(
                 message: \sprintf('[%s] STS returned malformed XML response', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
-                tokenEndpoint: $this->stsUrl,
+                tokenEndpoint: $sanitizedStsUrl,
             );
         }
 
@@ -472,7 +476,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
 
         throw new TokenExchangeException(
             message: \sprintf('[%s] STS response did not contain a RequestSecurityTokenResponse or RequestedSecurityToken element', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
-            tokenEndpoint: $this->stsUrl,
+            tokenEndpoint: $sanitizedStsUrl,
         );
     }
 

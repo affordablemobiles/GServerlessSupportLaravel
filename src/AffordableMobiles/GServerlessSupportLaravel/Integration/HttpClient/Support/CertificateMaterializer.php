@@ -43,7 +43,7 @@ class CertificateMaterializer
     public static function bindToRequestOptions(
         array &$options,
         array|string $cert,
-        null|array|string $key = null,
+        array|string|null $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,

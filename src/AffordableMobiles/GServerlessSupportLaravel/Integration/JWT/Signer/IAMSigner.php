@@ -6,7 +6,6 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
 use Google\Auth\ApplicationDefaultCredentials;
-use Google\Auth\Credentials\GCECredentials;
 use GuzzleHttp\Client as GuzzleClient;
 use Illuminate\Http\Client\Factory as HttpClientFactory;
 use Illuminate\Support\Facades\Cache;
@@ -221,14 +220,6 @@ class IAMSigner implements JwtSignerInterface, Signer
     protected function fetchAccessToken(?HttpClientFactory $http = null): string
     {
         try {
-            $gce = new GCECredentials();
-            if ($gce->onGce()) {
-                $token = $gce->fetchAuthToken();
-                if (!empty($token['access_token'])) {
-                    return (string) $token['access_token'];
-                }
-            }
-
             $creds = ApplicationDefaultCredentials::getCredentials([
                 'https://www.googleapis.com/auth/cloud-platform',
             ]);

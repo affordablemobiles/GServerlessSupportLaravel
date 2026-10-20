@@ -15,7 +15,6 @@ use Illuminate\Http\Client\Events\ResponseReceived;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
-use Psr\Http\Message\ResponseInterface;
 
 class OutboundHttpTelemetryListener
 {
@@ -197,19 +196,46 @@ class OutboundHttpTelemetryListener
      */
     protected function isSoapClientFault(Response $response): bool
     {
-        $body = $response->body();
-        if ('' === $body) {
+        $body = trim($response->body());
+        if ('' === $body || 1 !== preg_match('/<([a-zA-Z0-9_-]+:)?Fault[\s>]/i', $body)) {
             return false;
         }
 
-        // SOAP 1.1 Client fault: <faultcode> or <soap:faultcode ...>
-        if (1 === preg_match('/<([a-zA-Z0-9_-]+:)?faultcode\b[^>]*>[^<]*(Client|Sender|FailedAuthentication|Validation|Invalid)[^<]*<\/([a-zA-Z0-9_-]+:)?faultcode>/i', $body)) {
-            return true;
+        $doc                   = new \DOMDocument();
+        $prevUseInternalErrors = libxml_use_internal_errors(true);
+        $loaded                = $doc->loadXML($body);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevUseInternalErrors);
+
+        if (!$loaded) {
+            return false;
         }
 
-        // SOAP 1.2 Sender fault: <Value> or <env:Value ...>
-        if (1 === preg_match('/<([a-zA-Z0-9_-]+:)?Value\b[^>]*>[^<]*(Sender|Client)[^<]*<\/([a-zA-Z0-9_-]+:)?Value>/i', $body)) {
-            return true;
+        $xpath = new \DOMXPath($doc);
+
+        // SOAP 1.1: <Fault><faultcode> and SOAP 1.2: <Fault><Code><Value> (plus optional <Subcode><Value>)
+        $codeNodes = $xpath->query(
+            '//*[local-name()="Fault"]/*[local-name()="faultcode"] | //*[local-name()="Fault"]/*[local-name()="Code"]//*[local-name()="Value"]'
+        );
+
+        if (false === $codeNodes || 0 === $codeNodes->length) {
+            return false;
+        }
+
+        foreach ($codeNodes as $node) {
+            $rawCode = trim((string) $node->textContent);
+            if ('' === $rawCode) {
+                continue;
+            }
+
+            // Strip XML namespace prefix if present (e.g. 'soap:Client.Authentication' -> 'Client.Authentication')
+            $unprefixed = str_contains($rawCode, ':')
+                ? substr($rawCode, (int) strpos($rawCode, ':') + 1)
+                : $rawCode;
+
+            if (1 === preg_match('/^(Client|Sender|FailedAuthentication|Validation|Invalid)(\b|\.)/i', $unprefixed)) {
+                return true;
+            }
         }
 
         return false;

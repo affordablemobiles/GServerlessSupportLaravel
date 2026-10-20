@@ -14,6 +14,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\WsTrustAuthenticat
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\OAuth2;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\OIDC;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Listeners\OutboundHttpTelemetryListener;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use GuzzleHttp\Exception\BadResponseException;
@@ -102,19 +103,21 @@ class AuthTokenMiddleware
             }
 
             $initialRequest = $request;
-            $authenticator  = $this->resolveAuthenticator($request, $options);
 
-            if (null !== $authenticator) {
-                try {
+            try {
+                $authenticator = $this->resolveAuthenticator($request, $options);
+
+                if (null !== $authenticator) {
                     $request = $authenticator->authenticate($request, $options);
                     $request = $this->synchronizeRequestBody($request);
-                } catch (OutboundAuthenticationException $e) {
-                    if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {
-                        report($e);
-                    }
-
-                    throw $e;
                 }
+            } catch (OutboundAuthenticationException $e) {
+                if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {
+                    OutboundHttpTelemetryListener::markReported($e);
+                    report($e);
+                }
+
+                throw $e;
             }
 
             // Handle automatic single re-auth retry on 401 Unauthorized for cached OAuth2 / WS-Trust tokens
@@ -513,6 +516,7 @@ class AuthTokenMiddleware
             $freshRequest = $this->synchronizeRequestBody($freshRequest);
         } catch (OutboundAuthenticationException $e) {
             if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {
+                OutboundHttpTelemetryListener::markReported($e);
                 report($e);
             }
 

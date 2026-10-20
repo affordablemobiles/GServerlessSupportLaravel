@@ -6,6 +6,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\ConfigurationException;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\AbstractOAuth2Authenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\ApiKeyAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\BasicAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\ChainAuthenticator;
@@ -229,7 +230,7 @@ class OutboundAuth
         mixed $signer,
         array $claims,
         string $grantType = 'client_credentials',
-        array|string|null $basicAuth = null,
+        null|array|string $basicAuth = null,
         ?string $scope = null,
         bool $includeJti = true,
         array $extraTokenParams = [],
@@ -332,8 +333,8 @@ class OutboundAuth
         string $soapAction = WsTrustAuthenticator::DEFAULT_SOAP_ACTION,
         string $trustNamespace = WsTrustAuthenticator::DEFAULT_TRUST_NS,
         string $wsseNamespace = WsTrustAuthenticator::DEFAULT_WSSE_NS,
-        array|string|null $cert = null,
-        array|string|null $key = null,
+        null|array|string $cert = null,
+        null|array|string $key = null,
         ?string $certPassword = null,
         bool $inMemoryCert = true,
         array $stsClientOptions = [],
@@ -384,7 +385,7 @@ class OutboundAuth
 
     public static function mtls(
         array|string $cert,
-        array|string|null $key = null,
+        null|array|string $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,
@@ -621,6 +622,8 @@ class OutboundAuth
             'tokenResponseKey'     => (string) ($config['token_response_key'] ?? 'access_token'),
             'headerName'           => (string) ($config['header_name'] ?? 'Authorization'),
             'tokenType'            => (string) ($config['token_type'] ?? 'Bearer'),
+            'fallbackTtl'          => (int) ($config['fallback_ttl'] ?? AbstractOAuth2Authenticator::DEFAULT_FALLBACK_TTL),
+            'bufferSeconds'        => (int) ($config['buffer_seconds'] ?? AbstractOAuth2Authenticator::DEFAULT_BUFFER_SECONDS),
         ];
     }
 }

@@ -43,7 +43,7 @@ class CertificateMaterializer
     public static function bindToRequestOptions(
         array &$options,
         array|string $cert,
-        array|string|null $key = null,
+        null|array|string $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,
@@ -67,6 +67,8 @@ class CertificateMaterializer
 
         // 1. In-Memory cURL Blob binding (Preferred when all provided credentials are PEM strings)
         if ($inMemory && \defined('CURLOPT_SSLCERT_BLOB') && self::isPem($certStr) && $keyCanUseBlob) {
+            unset($options['cert'], $options['ssl_key']);
+
             $options['curl'] ??= [];
             $options['curl'][CURLOPT_SSLCERT_BLOB] = self::normalize($certStr);
 
@@ -87,6 +89,15 @@ class CertificateMaterializer
         }
 
         // 2. File-based materialization (Fallback or explicit file path)
+        if (isset($options['curl']) && \is_array($options['curl'])) {
+            if (\defined('CURLOPT_SSLCERT_BLOB')) {
+                unset($options['curl'][CURLOPT_SSLCERT_BLOB]);
+            }
+            if (\defined('CURLOPT_SSLKEY_BLOB')) {
+                unset($options['curl'][CURLOPT_SSLKEY_BLOB]);
+            }
+        }
+
         $options['cert'] = self::materialize($certStr, $certPassword);
 
         if (null !== $keyStr && '' !== $keyStr) {

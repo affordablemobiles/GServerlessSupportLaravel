@@ -7,6 +7,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\ConfigurationException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\IAMSigner;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\JwtSignerInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\KmsSigner;
@@ -37,7 +38,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
         mixed $signer,
         protected readonly array $claims,
         protected readonly string $grantType = 'client_credentials',
-        protected readonly array|string|null $basicAuth = null,
+        protected readonly null|array|string $basicAuth = null,
         protected readonly ?string $scope = null,
         protected readonly bool $includeJti = true,
         protected readonly array $extraTokenParams = [],
@@ -68,7 +69,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     protected function getCacheKey(): string
     {
         $basicAuthHash = null !== $this->basicAuth
-            ? hash('sha256', serialize($this->basicAuth))
+            ? hash('sha256', serialize(TokenCache::normalizeForKey($this->basicAuth)))
             : '';
 
         return TokenCache::key([
@@ -148,24 +149,33 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
         ];
 
         $kidBefore = $this->signer->getKid();
-        if (null !== $kidBefore) {
+        if (null !== $kidBefore && '' !== $kidBefore) {
             $header['kid'] = $kidBefore;
+        }
+
+        $resolvedClaims = [];
+        foreach ($this->claims as $claimKey => $claimVal) {
+            if (\is_string($claimVal) || (\is_callable($claimVal) && !\is_string($claimVal))) {
+                $resolvedClaims[$claimKey] = HeaderValueResolver::resolve($claimVal);
+            } else {
+                $resolvedClaims[$claimKey] = $claimVal;
+            }
         }
 
         $now           = time();
         $defaultClaims = [
-            'iss' => $this->claims['iss'] ?? '',
-            'sub' => $this->claims['sub'] ?? $this->claims['iss'] ?? '',
-            'aud' => $this->claims['aud'] ?? $this->tokenUrl,
+            'iss' => $resolvedClaims['iss'] ?? '',
+            'sub' => $resolvedClaims['sub'] ?? $resolvedClaims['iss'] ?? '',
+            'aud' => $resolvedClaims['aud'] ?? $this->tokenUrl,
             'iat' => $now,
             'exp' => $now + $this->jwtTtl,
         ];
 
-        if ($this->includeJti && !isset($this->claims['jti'])) {
+        if ($this->includeJti && !isset($resolvedClaims['jti'])) {
             $defaultClaims['jti'] = bin2hex(random_bytes(16));
         }
 
-        $payload = array_merge($defaultClaims, $this->claims);
+        $payload = array_merge($defaultClaims, $resolvedClaims);
 
         $signingInput = self::base64UrlEncode((string) json_encode($header, JSON_UNESCAPED_SLASHES))
             .'.'
@@ -174,12 +184,17 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
         $signature = $this->signer->sign($signingInput);
 
         // If the signer auto-discovered or rotated its keyId during sign() (e.g. IAMSigner on cold start or key rotation)
-        if ($this->signer->getKid() !== $kidBefore) {
-            $header['kid'] = $this->signer->getKid();
-            $signingInput  = self::base64UrlEncode((string) json_encode($header, JSON_UNESCAPED_SLASHES))
+        $kidAfter = $this->signer->getKid();
+        if ($kidAfter !== $kidBefore) {
+            if (null !== $kidAfter && '' !== $kidAfter) {
+                $header['kid'] = $kidAfter;
+            } else {
+                unset($header['kid']);
+            }
+            $signingInput = self::base64UrlEncode((string) json_encode($header, JSON_UNESCAPED_SLASHES))
                 .'.'
                 .self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES));
-            $signature     = $this->signer->sign($signingInput);
+            $signature    = $this->signer->sign($signingInput);
         }
 
         return $signingInput.'.'.self::base64UrlEncode($signature);
@@ -196,23 +211,10 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     protected function computeSignerFingerprint(mixed $rawSignerConfig, JwtSignerInterface $resolvedSigner): string
     {
         if (\is_array($rawSignerConfig)) {
-            return hash('sha256', serialize($rawSignerConfig));
+            return hash('sha256', serialize(TokenCache::normalizeForKey($rawSignerConfig)));
         }
 
-        try {
-            $ref   = new \ReflectionObject($resolvedSigner);
-            $props = [];
-            foreach ($ref->getProperties() as $prop) {
-                $val = $prop->getValue($resolvedSigner);
-                if (\is_scalar($val) || null === $val) {
-                    $props[$prop->getName()] = $val;
-                }
-            }
-
-            return hash('sha256', serialize([$resolvedSigner::class, $props]));
-        } catch (\Throwable) {
-            return hash('sha256', $resolvedSigner::class.':'.($resolvedSigner->getKid() ?? ''));
-        }
+        return hash('sha256', serialize(TokenCache::normalizeForKey($resolvedSigner)));
     }
 
     protected function resolveSigner(mixed $signer): JwtSignerInterface

@@ -103,6 +103,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         $baseKey = $this->getCacheKey();
 
         $authIdentity = [
+            'token_response_key'   => 'access_token' !== $this->tokenResponseKey ? $this->tokenResponseKey : null,
             'token_client_auth'    => $this->tokenClientOptions['auth']    ?? null,
             'token_client_headers' => $this->tokenClientOptions['headers'] ?? null,
             'token_client_cert'    => $this->tokenClientOptions['cert']    ?? null,

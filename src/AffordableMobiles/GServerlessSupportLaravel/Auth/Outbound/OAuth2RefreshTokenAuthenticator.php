@@ -58,6 +58,7 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
             'driver'             => 'refresh_token',
             'token_url'          => $this->tokenUrl,
             'client_id'          => $this->clientId,
+            'secret_hash'        => hash('sha256', $this->clientSecret),
             'refresh_token_hash' => hash('sha256', $resolved),
             'scope'              => $this->scope ?? '',
             'extra_token_params' => $this->extraTokenParams,

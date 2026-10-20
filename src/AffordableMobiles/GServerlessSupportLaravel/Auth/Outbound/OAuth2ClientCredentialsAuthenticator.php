@@ -54,6 +54,7 @@ class OAuth2ClientCredentialsAuthenticator extends AbstractOAuth2Authenticator
             'driver'             => 'client_credentials',
             'token_url'          => $this->tokenUrl,
             'client_id'          => $this->clientId,
+            'secret_hash'        => hash('sha256', $this->clientSecret),
             'scope'              => $this->scope    ?? '',
             'audience'           => $this->audience ?? '',
             'extra_token_params' => $this->extraTokenParams,

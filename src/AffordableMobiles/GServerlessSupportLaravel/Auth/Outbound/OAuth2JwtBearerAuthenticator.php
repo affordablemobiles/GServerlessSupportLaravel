@@ -17,6 +17,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     public const DEFAULT_JWT_TTL = 300;
 
     protected readonly JwtSignerInterface $signer;
+    protected readonly string $signerFingerprint;
 
     /**
      * @param string                         $tokenUrl             OAuth token endpoint URL
@@ -36,7 +37,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
         mixed $signer,
         protected readonly array $claims,
         protected readonly string $grantType = 'client_credentials',
-        protected readonly array|string|null $basicAuth = null,
+        protected readonly null|array|string $basicAuth = null,
         protected readonly ?string $scope = null,
         protected readonly bool $includeJti = true,
         protected readonly array $extraTokenParams = [],
@@ -60,7 +61,8 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
             bufferSeconds: $bufferSeconds,
         );
 
-        $this->signer = $this->resolveSigner($signer);
+        $this->signer            = $this->resolveSigner($signer);
+        $this->signerFingerprint = $this->computeSignerFingerprint($signer, $this->signer);
     }
 
     protected function getCacheKey(): string
@@ -78,6 +80,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
             'aud'                => $this->claims['aud'] ?? '',
             'claims'             => $this->claims,
             'scope'              => $this->scope         ?? '',
+            'signer_fingerprint' => $this->signerFingerprint,
             'basic_auth_hash'    => $basicAuthHash,
             'extra_token_params' => $this->extraTokenParams,
         ]);
@@ -185,6 +188,31 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     protected static function base64UrlEncode(string $data): string
     {
         return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+    }
+
+    /**
+     * Compute a stable fingerprint of the configured JWT signer and its underlying key/account identity.
+     */
+    protected function computeSignerFingerprint(mixed $rawSignerConfig, JwtSignerInterface $resolvedSigner): string
+    {
+        if (\is_array($rawSignerConfig)) {
+            return hash('sha256', serialize($rawSignerConfig));
+        }
+
+        try {
+            $ref   = new \ReflectionObject($resolvedSigner);
+            $props = [];
+            foreach ($ref->getProperties() as $prop) {
+                $val = $prop->getValue($resolvedSigner);
+                if (\is_scalar($val) || null === $val) {
+                    $props[$prop->getName()] = $val;
+                }
+            }
+
+            return hash('sha256', serialize([$resolvedSigner::class, $props]));
+        } catch (\Throwable) {
+            return hash('sha256', $resolvedSigner::class.':'.($resolvedSigner->getKid() ?? ''));
+        }
     }
 
     protected function resolveSigner(mixed $signer): JwtSignerInterface

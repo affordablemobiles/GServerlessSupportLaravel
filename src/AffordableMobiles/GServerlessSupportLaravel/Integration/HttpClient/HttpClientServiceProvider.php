@@ -114,7 +114,8 @@ class HttpClientServiceProvider extends ServiceProvider
                 $inMemory,
             );
 
-            return $this->withOptions($options);\n        });
+            return $this->withOptions($options);
+        });
 
         // 7. Register Http::soap() and PendingRequest::soap() macros for native Http-backed SoapClient
         PendingRequest::macro('soap', function (?string $wsdl = null, array $options = []): SoapClient {

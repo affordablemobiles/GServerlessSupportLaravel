@@ -166,6 +166,45 @@ final class SoapClientTest extends TestCase
 
         $headers = (string) $client->__getLastRequestHeaders();
         self::assertStringContainsString('X-Custom-Trace: trace-123', $headers);
+        self::assertSame('trace-123', $client->getLastRequestHeader('x-custom-trace'));
+    }
+
+    public function testWithSoapHeaderAndWithSoapHeadersAndWithWsseUsernameToken(): void
+    {
+        $client = Http::soap(null, [
+            'location'     => 'http://ws.example.com/soap',
+            'uri'          => 'urn:test',
+            'soap_version' => SOAP_1_1,
+        ]);
+
+        $client
+            ->withSoapHeader('http://example.com/ns/header', 'Header', [
+                'source'          => 'PARTNER',
+                'transactionId'   => '{uuid}',
+                'sourceTimestamp' => '{iso8601}',
+            ])
+            ->withSoapHeaders([
+                new \SoapHeader('http://example.com/ns/routing', 'Route', 'UK'),
+            ])
+            ->withWsseUsernameToken('soap-user', 'soap-secret', true)
+        ;
+
+        $headers = $client->getSoapHeaders();
+        self::assertCount(3, $headers);
+
+        self::assertSame('http://example.com/ns/header', $headers[0]->namespace);
+        self::assertSame('Header', $headers[0]->name);
+        self::assertIsArray($headers[0]->data);
+        self::assertInstanceOf(\SoapVar::class, $headers[0]->data['source']);
+        self::assertSame('PARTNER', $headers[0]->data['source']->enc_value);
+        self::assertMatchesRegularExpression('/^[0-9a-f-]{36}$/i', (string) $headers[0]->data['transactionId']->enc_value);
+        self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', (string) $headers[0]->data['sourceTimestamp']->enc_value);
+
+        self::assertSame('Route', $headers[1]->name);
+        self::assertSame('Security', $headers[2]->name);
+        self::assertInstanceOf(\SoapVar::class, $headers[2]->data);
+        self::assertStringContainsString('wsse:UsernameToken', (string) $headers[2]->data->enc_value);
+        self::assertStringContainsString('PasswordDigest', (string) $headers[2]->data->enc_value);
     }
 
     public function testTelemetryListenerFiltersSoapClientFaults(): void
@@ -177,27 +216,21 @@ final class SoapClientTest extends TestCase
             }
         };
 
-        // 1. Standard SOAP 1.1 Client Fault
         $resp1 = new Response(new PsrResponse(500, [], '<soap:Fault><faultcode>soap:Client</faultcode></soap:Fault>'));
         self::assertTrue($listener->testIsSoapClientFault($resp1));
 
-        // 2. Namespaced SOAP 1.1 Faultcode
         $resp2 = new Response(new PsrResponse(500, [], '<soapenv:Fault><soapenv:faultcode>soapenv:Client.Authentication</soapenv:faultcode></soapenv:Fault>'));
         self::assertTrue($listener->testIsSoapClientFault($resp2));
 
-        // 3. WSSE FailedAuthentication
         $resp3 = new Response(new PsrResponse(500, [], '<Fault><faultcode>wsse:FailedAuthentication</faultcode></Fault>'));
         self::assertTrue($listener->testIsSoapClientFault($resp3));
 
-        // 4. SOAP 1.2 Namespaced Value
         $resp4 = new Response(new PsrResponse(500, [], '<soap:Fault><soap:Code><soap:Value>soap:Sender</soap:Value></soap:Code></soap:Fault>'));
         self::assertTrue($listener->testIsSoapClientFault($resp4));
 
-        // 5. Server Fault should NOT be filtered (must report to SRE)
         $resp5 = new Response(new PsrResponse(500, [], '<soap:Fault><faultcode>soap:Server</faultcode></soap:Fault>'));
         self::assertFalse($listener->testIsSoapClientFault($resp5));
 
-        // 6. Non-SOAP HTML crash should NOT be filtered
         $resp6 = new Response(new PsrResponse(500, [], '<html>Internal Crash</html>'));
         self::assertFalse($listener->testIsSoapClientFault($resp6));
     }

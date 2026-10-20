@@ -7,11 +7,18 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Tests\Unit\Auth\Outbound;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\InvalidClientCredentialsException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\TokenExchangeException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\OAuth2ClientCredentialsAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\OAuth2JwtBearerAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamClientException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\HttpClientServiceProvider;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\IAMSigner;
 use GuzzleHttp\Psr7\Request;
 use Illuminate\Cache\CacheManager;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Events\Dispatcher;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Request as LaravelRequest;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\TestCase;
@@ -25,6 +32,7 @@ final class OAuth2HttpFakeTest extends TestCase
 {
     private Container $app;
     private Factory $httpFactory;
+    private Dispatcher $events;
 
     protected function setUp(): void
     {
@@ -40,6 +48,9 @@ final class OAuth2HttpFakeTest extends TestCase
         $this->app->singleton('http.client.factory', fn () => $this->httpFactory);
         $this->app->alias('http.client.factory', Factory::class);
 
+        $this->events = new Dispatcher($this->app);
+        $this->app->singleton('events', fn () => $this->events);
+
         $this->app->singleton('cache', fn () => new CacheManager($this->app));
         $this->app->singleton('config', static fn () => new Repository([
             'cache' => [
@@ -48,6 +59,8 @@ final class OAuth2HttpFakeTest extends TestCase
             ],
             'gserverlesssupport' => [
                 'http-client' => [
+                    'retry'     => ['enabled' => false],
+                    'auth'      => ['enabled' => true],
                     'telemetry' => ['enabled' => false],
                 ],
             ],
@@ -116,5 +129,153 @@ final class OAuth2HttpFakeTest extends TestCase
 
         $request = new Request('GET', 'https://api.example.com/orders');
         $authenticator->authenticate($request);
+    }
+
+    public function testJwtBearerWithEmptyOpenSslPrivateKeySucceedsUnderHttpFake(): void
+    {
+        Http::fake([
+            'https://auth.example.com/oauth/token' => Http::response([
+                'access_token' => 'jwt_faked_token_999',
+                'expires_in'   => 3600,
+            ], 200),
+        ]);
+
+        $authenticator = new OAuth2JwtBearerAuthenticator(
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            signer: [
+                'driver'      => 'openssl',
+                'private_key' => '', // Empty in CI when .env has no secret key
+            ],
+            claims: [
+                'iss' => 'test-issuer',
+                'sub' => 'test-subject',
+                'aud' => 'https://auth.example.com/oauth/token',
+            ],
+        );
+
+        $request       = new Request('GET', 'https://api.example.com/resource');
+        $authenticated = $authenticator->authenticate($request);
+
+        self::assertSame('Bearer jwt_faked_token_999', $authenticated->getHeaderLine('Authorization'));
+    }
+
+    public function testIamSignerRoutesThroughHttpClientAndSupportsHttpFake(): void
+    {
+        Http::fake([
+            'https://iamcredentials.googleapis.com/*' => Http::response([
+                'keyId'      => 'discovered-kid-123',
+                'signedBlob' => base64_encode('raw-iam-signature-bytes'),
+            ], 200),
+            'https://auth.example.com/oauth/token' => Http::response([
+                'access_token' => 'iam_jwt_access_token',
+                'expires_in'   => 3600,
+            ], 200),
+        ]);
+
+        $signer = new IAMSigner(
+            serviceAccountEmail: 'signer@example.iam.gserviceaccount.com',
+            kid: 'preconfigured-kid',
+        );
+
+        $authenticator = new OAuth2JwtBearerAuthenticator(
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            signer: $signer,
+            claims: [
+                'iss' => 'signer@example.iam.gserviceaccount.com',
+            ],
+        );
+
+        $request       = new Request('GET', 'https://api.example.com/orders');
+        $authenticated = $authenticator->authenticate($request);
+
+        self::assertSame('Bearer iam_jwt_access_token', $authenticated->getHeaderLine('Authorization'));
+        self::assertSame('discovered-kid-123', $signer->getKid());
+    }
+
+    public function testAutomatic401TokenRefreshRetryProducesZeroTelemetryExceptionsWhenRetrySucceeds(): void
+    {
+        $this->app->singleton('config', static fn () => new Repository([
+            'cache' => [
+                'default' => 'array',
+                'stores'  => ['array' => ['driver' => 'array']],
+            ],
+            'gserverlesssupport' => [
+                'http-client' => [
+                    'retry'     => ['enabled' => false],
+                    'auth'      => ['enabled' => true],
+                    'telemetry' => [
+                        'enabled'    => true,
+                        'report_5xx' => true,
+                        'report_4xx' => [401, 403, 429],
+                    ],
+                ],
+            ],
+        ]));
+
+        $reportedExceptions = [];
+        $this->app->singleton(ExceptionHandler::class, static function () use (&$reportedExceptions) {
+            return new class($reportedExceptions) implements ExceptionHandler {
+                public function __construct(private array &$reported) {}
+
+                public function report(\Throwable $e): void
+                {
+                    $this->reported[] = $e;
+                }
+
+                public function shouldReport(\Throwable $e): bool
+                {
+                    return true;
+                }
+
+                public function render($request, \Throwable $e)
+                {
+                    return null;
+                }
+
+                public function renderForConsole($output, \Throwable $e): void {}
+            };
+        });
+
+        $provider = new HttpClientServiceProvider($this->app);
+        $provider->boot($this->events);
+
+        $tokenAttempt    = 0;
+        $resourceAttempt = 0;
+
+        Http::fake(static function (LaravelRequest $request) use (&$tokenAttempt, &$resourceAttempt) {
+            if (str_contains($request->url(), 'oauth/token')) {
+                ++$tokenAttempt;
+
+                return Http::response([
+                    'access_token' => 1 === $tokenAttempt ? 'stale-token' : 'fresh-token',
+                    'expires_in'   => 3600,
+                ], 200);
+            }
+
+            ++$resourceAttempt;
+            if (1 === $resourceAttempt) {
+                return Http::response(['error' => 'token_revoked'], 401);
+            }
+
+            return Http::response(['status' => 'ok'], 200);
+        });
+
+        $auth = new OAuth2ClientCredentialsAuthenticator(
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            clientId: 'client-1',
+            clientSecret: 'secret-1',
+        );
+
+        $response = Http::withOutboundAuth($auth)->get('https://api.example.com/resource');
+
+        self::assertSame(200, $response->status());
+        self::assertSame(2, $tokenAttempt);
+        self::assertSame(2, $resourceAttempt);
+
+        $upstream401s = array_filter(
+            $reportedExceptions,
+            static fn (\Throwable $e): bool => $e instanceof UpstreamClientException
+        );
+        self::assertCount(0, $upstream401s);
     }
 }

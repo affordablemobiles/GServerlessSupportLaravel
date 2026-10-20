@@ -37,13 +37,14 @@ class UriMatcher
 
         $candidates = [];
 
-        foreach ($map as $key => $value) {
-            $key = strtolower(trim((string) $key));
+        foreach ($map as $rawKey => $value) {
+            $trimmedKey = trim((string) $rawKey);
 
             // 1. Key contains a path component (e.g. 'host/path' or 'host/path/*')
-            if (str_contains($key, '/')) {
-                [$hostPattern, $pathPattern] = explode('/', $key, 2);
-                $pathPattern                 = '/'.$pathPattern;
+            if (str_contains($trimmedKey, '/')) {
+                [$hostPart, $pathPart] = explode('/', $trimmedKey, 2);
+                $hostPattern           = strtolower(trim($hostPart));
+                $pathPattern           = '/'.$pathPart;
 
                 if (Str::is($hostPattern, $host) && Str::is($pathPattern, $path)) {
                     $candidates[] = [
@@ -56,7 +57,8 @@ class UriMatcher
             }
 
             // 2. Key is host-only (exact match, wildcard, or catch-all '*')
-            if (Str::is($key, $host)) {
+            $hostKey = strtolower($trimmedKey);
+            if (Str::is($hostKey, $host)) {
                 if (\is_array($value) && isset($value['paths']) && \is_array($value['paths'])) {
                     foreach ($value['paths'] as $subPath => $subValue) {
                         $subPathPattern = '/'.ltrim((string) $subPath, '/');
@@ -66,7 +68,7 @@ class UriMatcher
                                 unset($merged['paths']);
                             }
                             $candidates[] = [
-                                'score' => self::calculateScore($key, $subPathPattern),
+                                'score' => self::calculateScore($hostKey, $subPathPattern),
                                 'value' => $merged,
                             ];
                         }
@@ -78,7 +80,7 @@ class UriMatcher
                         $subPathPattern = '/'.ltrim((string) $subPath, '/');
                         if (Str::is($subPathPattern, $path)) {
                             $candidates[] = [
-                                'score' => self::calculateScore($key, $subPathPattern),
+                                'score' => self::calculateScore($hostKey, $subPathPattern),
                                 'value' => $subValue,
                             ];
                         }
@@ -88,7 +90,7 @@ class UriMatcher
                 }
 
                 $candidates[] = [
-                    'score' => self::calculateScore($key, null),
+                    'score' => self::calculateScore($hostKey, null),
                     'value' => $value,
                 ];
             }
@@ -155,26 +157,29 @@ class UriMatcher
 
     /**
      * Calculate specificity score for a host and path pattern combination.
+     *
+     * Host specificity strictly outranks path specificity:
+     * Exact host (10000+) > Wildcard host (1000+) > Global catch-all '*' (100+).
      */
     private static function calculateScore(string $hostPattern, ?string $pathPattern): int
     {
         $score = 0;
 
         if ('*' === $hostPattern) {
-            $score += 10;
+            $score += 100;
         } elseif (str_contains($hostPattern, '*')) {
-            $score += 100 + \strlen($hostPattern);
-        } else {
             $score += 1000 + \strlen($hostPattern);
+        } else {
+            $score += 10000 + \strlen($hostPattern);
         }
 
         if (null !== $pathPattern) {
             if ('/*' === $pathPattern || '*' === $pathPattern) {
-                $score += 20;
+                $score += 50;
             } elseif (str_contains($pathPattern, '*')) {
                 $score += 200 + \strlen($pathPattern);
             } else {
-                $score += 2000 + \strlen($pathPattern);
+                $score += 500 + \strlen($pathPattern);
             }
         }
 

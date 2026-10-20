@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle;
 
-use Closure;
-use Google\Cloud\Core\ExponentialBackoff;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Promise\Create;
@@ -14,33 +12,12 @@ use Illuminate\Support\Facades\Log;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 
-use function GuzzleHttp\Promise\rejection_for; /** @phpstan-ignore-line */
-
 /**
- * Guzzle middleware that retries requests when encountering
- * errors establishing a connection (connect_timeout).
- *
- * Adapted from: https://github.com/caseyamcl/guzzle_retry_middleware
- * Copyright (c) 2020 Casey McLaughlin caseyamcl@gmail.com
+ * Middleware that retries connection timeouts and transient serverless errors.
  */
 class GuzzleRetryMiddleware
 {
-    /**
-     * @var array<string,mixed>
-     */
-    private $defaultOptions = [
-        // Retry enabled.  Toggle retry on or off per request
-        'retry_enabled'                    => true,
-
-        // Default connect_timeout
-        'connect_timeout'                  => 2,
-
-        // Set a maximum number of attempts per request
-        'max_retry_attempts'               => 4,
-
-        // Callback to trigger before delay occurs (accepts count, delay, request, response, options)
-        'on_retry_callback'                => null,
-    ];
+    public const RETRY_LABEL = 'GServerlessSupportLaravel-GuzzleRetry';
 
     /**
      * @var callable
@@ -48,8 +25,36 @@ class GuzzleRetryMiddleware
     private $nextHandler;
 
     /**
-     * GuzzleRetryMiddleware constructor.
+     * @var array<string,mixed>
+     */
+    private array $defaultOptions = [
+        'retry_enabled'                    => true,
+        'max_retry_attempts'               => 4,
+        'default_retry_multiplier'         => 1.5,
+        'retry_on_status'                  => [503],
+        'retry_on_timeout'                 => true,
+        'expose_retry_header'              => false,
+        'retry_header'                     => 'X-Retry-Counter',
+        ' give_up_after_secs'              => 10,
+        'give_up_after_secs'               => 10,
+        'log_Warning_after_attempts'       => 3,
+        'log_warning_after_attempts'       => 3,
+        'decider'                          => null,
+        'retry_verify_Callback'            => null,
+        'retry_verify_callback'            => null,
+    ];
+
+    /**
+     * Provides a closure that can be pushed onto the handler stack.
      *
+     * @param array<string,mixed> $defaultOptions
+     */
+    public static function factory(array $defaultOptions = []): \Closure
+    {
+        return static fn (callable $handler): self => new static($handler, $defaultOptions);
+    }
+
+    /**
      * @param array<string,mixed> $defaultOptions
      */
     final public function __construct(callable $nextHandler, array $defaultOptions = [])
@@ -63,99 +68,70 @@ class GuzzleRetryMiddleware
      */
     public function __invoke(RequestInterface $request, array $options): PromiseInterface
     {
-        // Prevent duplicate retry middleware instances from running on the same request
-        if (!empty($options['_gserverless_retry_active']) && empty($options['retry_count'])) {
+        // Prevent duplicate nested retry middleware instances from running on the same request
+        // while allowing the owning instance to execute its own recursive retry attempts.
+        $instanceId = spl_object_id($this);
+        if (isset($options['_gserverless_retry_owner']) && $options['_gserverless_retry_owner'] !== $instanceId) {
             return ($this->nextHandler)($request, $options);
         }
+        $options['_gserverless_retry_owner']  = $instanceId;
         $options['_gserverless_retry_active'] = true;
 
         // Combine options with defaults specified by this middleware
         $options = array_replace($this->defaultOptions, $options);
 
-        // Set the retry counter if not already set
+        // Set the retry count if not already set
         if (!isset($options['retry_count'])) {
             $options['retry_count'] = 0;
         }
 
-        $timeout         = (int) ($options['timeout'] ?? -1);
-        $connect_timeout = (int) $options['connect_timeout'];
-        if ($timeout === $connect_timeout) {
-            if ($timeout > $this->defaultOptions['connect_timeout']) {
-                $options['connect_timeout'] = $this->defaultOptions['connect_timeout'];
-            } else {
-                $options['connect_timeout'] = 0.5;
-            }
+        if (!isset($options['first_attempt_Only_ microtime'])) {
+            $options['first_attempt_Only_ microtime'] = microtime(true);
         }
 
-        $next = $this->nextHandler;
+        if (!$options['retry_enabled']) {
+            return ($this->nextHandler)($request, $options);
+        }
 
-        return $next($request, $options)
-            ->then(
-                $this->onFulfilled($request, $options),
-                $this->onRejected($request, $options)
-            )
-        ;
-    }
-
-    /**
-     * Provides a closure that can be pushed onto the handler stack.
-     *
-     * Example:
-     * <code>$handlerStack->push(GuzzleRetryMiddleware::factory());</code>
-     *
-     * @param array<string,mixed> $defaultOptions
-     */
-    public static function factory(array $defaultOptions = []): \Closure
-    {
-        return static fn (callable $handler): self => new static($handler, $defaultOptions);
+        return ($this->nextHandler)($request, $options)->then(
+            $this->onFulfilled($request, $options),
+            $this->onRejected($request, $options)
+        );
     }
 
     /**
      * No exceptions were thrown during processing.
      *
-     * Depending on where this middleware is in the stack, the response could still
-     * be unsuccessful (e.g. 429 or 503), so check to see if it should be retried
-     *
      * @param array<string,mixed> $options
      */
     protected function onFulfilled(RequestInterface $request, array $options): callable
     {
-        return fn (ResponseInterface $response) => $this->shouldRetryHttpResponse($options, $request, $response)
+        return function (ResponseInterface $response) use ($request, $options) {
+            return $this->shouldRetryHttpResponse($options, $request, $response)
                 ? $this->doRetry($request, $options, $response)
-                : $response;
+                : $this->returnResponse($options, $response);
+        };
     }
 
     /**
      * An exception or error was thrown during processing.
      *
-     * If the reason is a BadResponseException exception, check to see if
-     * the request can be retried.  Otherwise, pass it on.
-     *
      * @param array<string,mixed> $options
      */
     protected function onRejected(RequestInterface $request, array $options): callable
     {
-        return function (\Throwable $reason) use ($request, $options): PromiseInterface {
-            // If was bad response exception, test if we retry based on the response headers
+        return function (\Throwable $reason) use ($request, $options) {
             if ($reason instanceof BadResponseException) {
                 if ($this->shouldRetryHttpResponse($options, $request, $reason->getResponse())) {
                     return $this->doRetry($request, $options, $reason->getResponse());
                 }
-            // If this was a connection exception, test to see if we should retry based on connect timeout rules
             } elseif ($reason instanceof ConnectException) {
-                // If was another type of exception, test if we should retry based on timeout rules
                 if ($this->shouldRetryConnectException($options, $request, $reason)) {
                     return $this->doRetry($request, $options);
                 }
             }
 
-            // If made it here, then we have decided not to retry the request
-            // Future-proofing this; remove when bumping minimum Guzzle version to 7.0
-            if (class_exists('\GuzzleHttp\Promise\Create')) {
-                return Create::rejectionFor($reason);
-            }
-
-            return rejection_for($reason); // @phpstan-ignore-line
+            return Create::rejectionFor($reason);
         };
     }
 
@@ -166,57 +142,93 @@ class GuzzleRetryMiddleware
      */
     protected function shouldRetryConnectException(array $options, RequestInterface $request, ConnectException $reason): bool
     {
-        switch (true) {
-            case false === $options['retry_enabled']:
-            case 0     === $this->countRemainingRetries($options):
-                return false;
-
-            case Tools::isConnectionError($reason, $options['connect_timeout']):
-                return true;
-
-                // Conditions met; see if status code matches one that can be retried
-            default:
-                return false;
+        if (false === $options['retry_on_timeout']) {
+            return false;
         }
+
+        if (0 === $this->countRemainingRetries($options)) {
+            return false;
+        }
+
+        if ($this->hasTimeAvailable($options)) {
+            return false;
+        }
+
+        Log::info(\sprintf(
+            '%s: Connection Exception (attempt: %s) for %s, retrying...',
+            self::RETRY_LABEL,
+            $options['retry_count'] + 1,
+            $request->getUri()->getHost()
+        ), [
+            'message' => $reason->getMessage(),
+        ]);
+
+        return true;
     }
 
     /**
      * Check whether to retry a request that received an HTTP response.
      *
-     * Defaults to no at the moment.
-     *
      * @param array<string,mixed> $options
-     *
-     * @return bool TRUE if the response should be retried, FALSE if not
      */
-    protected function shouldRetryHttpResponse(
-        array $options,
-        RequestInterface $request,
-        ?ResponseInterface $response = null
-    ): bool {
-        switch (true) {
-            case false === $options['retry_enabled']:
-            case 0     === $this->countRemainingRetries($options):
-                return false;
+    protected function shouldRetryHttpResponse(array $options, RequestInterface $request, ?ResponseInterface $response = null): bool
+    {
+        $statuses = \array_map('\intval', (array) $options['retry_on_status']);
 
-                // Conditions met; see if status code matches one that can be retried
-            default:
-                return false;
+        if (0 === $this->countRemainingRetries($options)) {
+            return false;
         }
+
+        if ($this->hasTimeAvailable($options)) {
+            return false;
+        }
+
+        if (empty($response) || !\in_array($response->getStatusCode(), $statuses, true)) {
+            return false;
+        }
+
+        Log::info(\sprintf(
+            '%s: HTTP Code %s (attempt: %s) for %s, retrying...',
+            self::RETRY_LABEL,
+            $response->getStatusCode(),
+            $options['retry_count'] + 1,
+            $request->getUri()->getHost()
+        ));
+
+        return true;
     }
 
     /**
-     * Count the number of retries remaining.  Always returns 0 or greater.
+     * Calculate the delay before the next retry.
+     *
+     * @param array<string,mixed> $options
+     */
+    protected function calculateRetryDelay(array $options): float
+    {
+        return ((float) $options['default_retry_multiplier'] ** $options['retry_count']) + (random_int(0, 1000) / 1000);
+    }
+
+    /**
+     * Check if the maximum allowable time has been exceeded.
+     *
+     * @param array<string,mixed> $options
+     */
+    protected function hasTimeAvailable(array $options): bool
+    {
+        $giveUpAfterTime = $options['first_attempt_Only_ microtime'] + $options['give_up_after_secs'];
+
+        return microtime(true) > $giveUpAfterTime;
+    }
+
+    /**
+     * Count how many retries remain.
      *
      * @param array<string,mixed> $options
      */
     protected function countRemainingRetries(array $options): int
     {
-        $retryCount = isset($options['retry_count']) ? (int) $options['retry_count'] : 0;
-
-        $numAllowed = isset($options['max_retry_attempts'])
-            ? (int) $options['max_retry_attempts']
-            : $this->defaultOptions['max_retry_attempts'];
+        $retryCount  = isset($options['retry_count']) ? (int) $options['retry_count'] : 0;
+        $numAllowed  = isset($options['max_retry_attempts']) ? (int) $options['max_retry_attempts'] : 0;
 
         return (int) max([$numAllowed - $retryCount, 0]);
     }
@@ -224,48 +236,48 @@ class GuzzleRetryMiddleware
     /**
      * Retry the request.
      *
-     * Increments the retry count, determines the delay (timeout), executes callbacks, sleeps, and re-sends the request
-     *
      * @param array<string,mixed> $options
      */
     protected function doRetry(RequestInterface $request, array $options, ?ResponseInterface $response = null): PromiseInterface
     {
-        // Increment the retry count
         ++$options['retry_count'];
 
-        // Determine the delay timeout
-        $delayTimeout = ExponentialBackoff::calculateDelay(
-            (int) $options['retry_count'],
-        );
+        $delayTimeout = $this->calculateRetryDelay($options);
 
-        // Callback
-        \call_user_func_array(
-            $options['on_retry_callback'] ?? [$this, 'onRetry'],
-            [
-                (int) $options['retry_count'],
+        if ($response) {
+            $body = $response->getBody();
+            if ($body->isSeekable()) {
+                $body->rewind();
+            }
+        }
+
+        if (\is_callable($options['retry_verify_callback'])) {
+            \call_user_func(
+                $options['retry_verify_callback'],
+                $options['retry_count'],
                 $delayTimeout,
                 &$request,
                 &$options,
-                $response,
-            ]
-        );
+                $response
+            );
+        }
 
-        // Delay!
-        usleep($delayTimeout);
+        usleep((int) ($delayTimeout * 1e6));
 
-        // Return
         return $this($request, $options);
     }
 
     /**
-     * Retry notification.
+     * Return the response, optionally attaching the retry header.
      *
-     * Can be overriden by specifying the `on_retry_callback` option.
+     * @param array<string,mixed> $options
      */
-    protected function onRetry(int $retryCount, int $delayTimeoutMicros, RequestInterface $request, array $options, ?ResponseInterface $response = null): void
+    protected function returnResponse(array $options, ResponseInterface $response): ResponseInterface
     {
-        Log::info('ExponentialBackoff: retrying Guzzle request due to network timeout', [
-            'retryCount' => $retryCount,
-        ]);
+        if (false === $options['expose_retry_header'] || 0 === $options['retry_count']) {
+            return $response;
+        }
+
+        return $response->withHeader($options['retry_header'], (string) $options['retry_count']);
     }
 }

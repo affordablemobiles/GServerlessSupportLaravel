@@ -36,11 +36,21 @@ class KmsSigner implements JwtSignerInterface
 
     public function sign(string $signingInput): string
     {
+        $digest = new Digest();
+        $algo   = strtoupper($this->algorithm);
+
+        if ('RS256' === $algo) {
+            $digest->setSha256(hash('sha256', $signingInput, true));
+        } elseif ('RS384' === $algo) {
+            $digest->setSha384(hash('sha384', $signingInput, true));
+        } elseif ('RS512' === $algo) {
+            $digest->setSha512(hash('sha512', $signingInput, true));
+        } else {
+            throw new SigningException(\sprintf('Unsupported Cloud KMS JWT signing algorithm [%s]', $this->algorithm));
+        }
+
         try {
             $client = $this->kmsClient ?? new KeyManagementServiceClient();
-
-            $sha256 = hash('sha256', $signingInput, true);
-            $digest = (new Digest())->setSha256($sha256);
 
             $request = (new AsymmetricSignRequest())
                 ->setName($this->keyVersionName)
@@ -50,6 +60,8 @@ class KmsSigner implements JwtSignerInterface
             $response = $client->asymmetricSign($request);
 
             return $response->getSignature();
+        } catch (SigningException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             throw new SigningException(
                 \sprintf('Google Cloud KMS asymmetricSign failed for key [%s]: %s', $this->keyVersionName, $e->getMessage()),

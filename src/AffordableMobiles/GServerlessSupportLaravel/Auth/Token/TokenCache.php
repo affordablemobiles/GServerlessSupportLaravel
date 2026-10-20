@@ -6,7 +6,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Token;
 
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
-use Psr\SimpleCache\CacheInterface;
+use Psr\SimpleCache\\CacheInterface;
 
 class TokenCache
 {
@@ -52,9 +52,11 @@ class TokenCache
             $expiresIn = $fallbackTtl;
         }
 
-        if ('' !== $token) {
-            $ttl = max(30, $expiresIn - $bufferSeconds);
-            $cache->put($key, $token, $ttl);
+        if ('' !== $token && $expiresIn > 0) {
+            $ttl = $expiresIn - max(0, $bufferSeconds);
+            if ($ttl > 0) {
+                $cache->put($key, $token, $ttl);
+            }
         }
 
         return $token;

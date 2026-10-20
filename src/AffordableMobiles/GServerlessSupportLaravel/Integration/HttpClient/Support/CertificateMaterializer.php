@@ -61,8 +61,12 @@ class CertificateMaterializer
         $certStr = (string) $cert;
         $keyStr  = null !== $key ? (string) $key : null;
 
-        // 1. In-Memory cURL Blob binding (Preferred)
-        if ($inMemory && \defined('CURLOPT_SSLCERT_BLOB') && self::isPem($certStr)) {
+        $keyCanUseBlob = null === $keyStr
+            || '' === $keyStr
+            || (self::isPem($keyStr) && \defined('CURLOPT_SSLKEY_BLOB'));
+
+        // 1. In-Memory cURL Blob binding (Preferred when all provided credentials are PEM strings)
+        if ($inMemory && \defined('CURLOPT_SSLCERT_BLOB') && self::isPem($certStr) && $keyCanUseBlob) {
             $options['curl'] ??= [];
             $options['curl'][CURLOPT_SSLCERT_BLOB] = self::normalize($certStr);
 

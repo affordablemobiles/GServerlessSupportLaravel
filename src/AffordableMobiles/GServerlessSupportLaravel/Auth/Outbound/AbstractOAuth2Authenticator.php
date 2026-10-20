@@ -149,6 +149,8 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                     $this->handleTokenErrorResponse($response->toPsrResponse());
                 }
                 $psrResponse = $response->toPsrResponse();
+            } catch (TokenExchangeException $e) {
+                throw $e;
             } catch (BadResponseException $e) {
                 $this->handleTokenErrorResponse($e->getResponse());
             } catch (LaravelRequestException $e) {
@@ -170,6 +172,11 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
 
             try {
                 $psrResponse = $client->post($this->tokenUrl, $requestOptions);
+                if ($psrResponse->getStatusCode() >= 400) {
+                    $this->handleTokenErrorResponse($psrResponse);
+                }
+            } catch (TokenExchangeException $e) {
+                throw $e;
             } catch (BadResponseException $e) {
                 $this->handleTokenErrorResponse($e->getResponse());
             } catch (\Throwable $e) {

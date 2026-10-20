@@ -9,6 +9,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer\JwtSignerInterface;
+use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\RequestInterface;
 
 class PayloadSignatureAuthenticator implements RequestAuthenticatorInterface
@@ -41,6 +42,8 @@ class PayloadSignatureAuthenticator implements RequestAuthenticatorInterface
 
         if ($bodyStream->isSeekable()) {
             $bodyStream->rewind();
+        } else {
+            $request = $request->withBody(Utils::streamFor($body));
         }
 
         $toSign = $body;

@@ -6,6 +6,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\ConfigurationException;
+use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\UriInterface;
 
@@ -43,14 +44,16 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
             'oauth_version'          => '1.0',
         ];
 
-        // 1. Collect all parameters (query string + oauth params)
-        $allParams = $oauthParams;
+        // 1. Collect all parameter pairs (OAuth params + query string + form-urlencoded body)
+        $encodedPairs = [];
+        foreach ($oauthParams as $k => $v) {
+            $encodedPairs[] = [rawurlencode((string) $k), rawurlencode((string) $v)];
+        }
 
         $query = $request->getUri()->getQuery();
         if ('' !== $query) {
-            parse_str($query, $queryParams);
-            foreach ($queryParams as $k => $v) {
-                $allParams[$k] = $v;
+            foreach ($this->parseRawParameterPairs($query, false) as [$k, $v]) {
+                $encodedPairs[] = [rawurlencode($k), rawurlencode($v)];
             }
         }
 
@@ -62,18 +65,19 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
 
             if ($bodyStream->isSeekable()) {
                 $bodyStream->rewind();
+            } else {
+                $request = $request->withBody(Utils::streamFor($body));
             }
 
             if ('' !== $body) {
-                parse_str($body, $bodyParams);
-                foreach ($bodyParams as $k => $v) {
-                    $allParams[$k] = $v;
+                foreach ($this->parseRawParameterPairs($body, true) as [$k, $v]) {
+                    $encodedPairs[] = [rawurlencode($k), rawurlencode($v)];
                 }
             }
         }
 
         // 2. Normalize and sort parameters according to RFC 5849 §3.4.1.3.2
-        $normalizedParamString = $this->buildNormalizedParameterString($allParams);
+        $normalizedParamString = $this->sortAndFormatEncodedPairs($encodedPairs);
 
         // 3. Build Signature Base String according to RFC 5849 §3.4.1.1
         $method        = strtoupper($request->getMethod());
@@ -97,6 +101,49 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
         }
 
         return $request->withHeader('Authorization', 'OAuth '.implode(', ', $headerValues));
+    }
+
+    /**
+     * Parse raw query or form-urlencoded string into decoded [name, value] pairs without mangling dots/spaces or collapsing duplicate keys.
+     *
+     * @return array<int,array{0: string, 1: string}>
+     */
+    protected function parseRawParameterPairs(string $raw, bool $plusAsSpace = false): array
+    {
+        $pairs = [];
+        foreach (explode('&', $raw) as $segment) {
+            if ('' === $segment) {
+                continue;
+            }
+
+            $parts = explode('=', $segment, 2);
+            $name  = $plusAsSpace ? urldecode($parts[0]) : rawurldecode($parts[0]);
+            $val   = isset($parts[1])
+                ? ($plusAsSpace ? urldecode($parts[1]) : rawurldecode($parts[1]))
+                : '';
+
+            $pairs[] = [$name, $val];
+        }
+
+        return $pairs;
+    }
+
+    /**
+     * Sort pre-encoded [name, value] pairs and join per RFC 5849 §3.4.1.3.2.
+     *
+     * @param array<int,array{0: string, 1: string}> $encodedPairs
+     */
+    protected function sortAndFormatEncodedPairs(array $encodedPairs): string
+    {
+        usort($encodedPairs, static function (array $a, array $b): int {
+            $cmp = strcmp($a[0], $b[0]);
+
+            return 0 !== $cmp ? $cmp : strcmp($a[1], $b[1]);
+        });
+
+        $pairs = array_map(static fn (array $pair): string => $pair[0].'='.$pair[1], $encodedPairs);
+
+        return implode('&', $pairs);
     }
 
     /**
@@ -140,16 +187,7 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
             }
         }
 
-        // Sort by encoded name ascending, then by encoded value ascending
-        usort($encodedPairs, static function (array $a, array $b): int {
-            $cmp = strcmp($a[0], $b[0]);
-
-            return 0 !== $cmp ? $cmp : strcmp($a[1], $b[1]);
-        });
-
-        $pairs = array_map(static fn (array $pair): string => $pair[0].'='.$pair[1], $encodedPairs);
-
-        return implode('&', $pairs);
+        return $this->sortAndFormatEncodedPairs($encodedPairs);
     }
 
     /**

@@ -49,15 +49,13 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 
     protected function getCacheKey(): string
     {
-        $isDynamic = null !== $this->resolveCallable($this->refreshToken);
-        $token     = $isDynamic ? 'dynamic' : hash('sha256', (string) $this->refreshToken);
-
         return TokenCache::key([
             'driver'             => 'refresh_token',
             'token_url'          => $this->tokenUrl,
             'client_id'          => $this->clientId,
-            'refresh_token_hash' => $token,
+            'refresh_token_hash' => $this->resolveRefreshTokenIdentity(),
             'scope'              => $this->scope ?? '',
+            'extra_token_params' => $this->extraTokenParams,
         ]);
     }
 
@@ -102,6 +100,32 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
             'expires_in' => (int) ($data['expires_in'] ?? $this->fallbackTtl),
             'raw'        => $data,
         ];
+    }
+
+    /**
+     * Resolve a stable identity string for static or dynamic refresh token providers.
+     */
+    protected function resolveRefreshTokenIdentity(): string
+    {
+        if (\is_string($this->refreshToken)) {
+            if (class_exists($this->refreshToken)) {
+                return 'class:'.$this->refreshToken;
+            }
+
+            return hash('sha256', $this->refreshToken);
+        }
+
+        if (\is_array($this->refreshToken) && isset($this->refreshToken[0], $this->refreshToken[1])) {
+            $target = \is_object($this->refreshToken[0]) ? $this->refreshToken[0]::class : (string) $this->refreshToken[0];
+
+            return 'callable:'.$target.'::'.(string) $this->refreshToken[1];
+        }
+
+        if (\is_object($this->refreshToken)) {
+            return 'object:'.$this->refreshToken::class.':'.spl_object_id($this->refreshToken);
+        }
+
+        return 'dynamic';
     }
 
     /**

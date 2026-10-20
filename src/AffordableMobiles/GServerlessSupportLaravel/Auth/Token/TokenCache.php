@@ -6,7 +6,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Token;
 
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
-use Psr\SimpleCache\\CacheInterface;
+use Psr\SimpleCache\CacheInterface;
 
 class TokenCache
 {

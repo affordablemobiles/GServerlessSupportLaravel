@@ -22,6 +22,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
     public const DEFAULT_SOAP_ACTION    = 'http://docs.oasis-open.org/ws-sx/ws-trust/200512/RST/Issue';
     public const DEFAULT_WSSE_NS        = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd';
 
+    protected ?string $lastCacheKey = null;
+
     /**
      * @param string              $stsUrl           STS endpoint URL (location)
      * @param string              $tokenType        TokenType URI
@@ -76,6 +78,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $body       = (string) $bodyStream;
         if ($bodyStream->isSeekable()) {
             $bodyStream->rewind();
+        } else {
+            $request = $request->withBody(Utils::streamFor($body));
         }
 
         // Never authenticate an STS RequestSecurityToken request itself
@@ -104,8 +108,11 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
      */
     public function getSecurityToken(array $options = [], ?RequestInterface $request = null): string
     {
+        $cacheKey           = $this->getCacheKey($request);
+        $this->lastCacheKey = $cacheKey;
+
         return TokenCache::remember(
-            $this->getCacheKey($request),
+            $cacheKey,
             fn (): array => $this->fetchToken($options, $request),
             $this->fallbackTtl,
             $this->bufferSeconds,
@@ -115,18 +122,30 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
     /**
      * Invalidate cached WS-Trust security token.
      */
-    public function invalidateToken(): bool
+    public function invalidateToken(?RequestInterface $request = null): bool
     {
-        return TokenCache::forget($this->getCacheKey());
+        $key = null !== $request
+            ? $this->getCacheKey($request)
+            : ($this->lastCacheKey ?? $this->getCacheKey());
+
+        return TokenCache::forget($key);
     }
 
     protected function getCacheKey(?RequestInterface $request = null): string
     {
+        $certFingerprint = '';
+        if (null !== $this->cert && '' !== $this->cert) {
+            $certFingerprint = hash('sha256', serialize([$this->cert, $this->key]));
+        }
+
         return TokenCache::key([
-            'driver'     => 'ws_trust',
-            'sts_url'    => $this->stsUrl,
-            'token_type' => $this->tokenType,
-            'claims'     => $this->resolveClaims($request),
+            'driver'           => 'ws_trust',
+            'sts_url'          => $this->stsUrl,
+            'sts_wsdl'         => $this->stsWsdl ?? '',
+            'sts_operation'    => $this->stsOperation,
+            'token_type'       => $this->tokenType,
+            'claims'           => $this->resolveClaims($request),
+            'cert_fingerprint' => $certFingerprint,
         ]);
     }
 

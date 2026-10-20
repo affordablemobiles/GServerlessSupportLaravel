@@ -40,11 +40,12 @@ class OAuth2PasswordAuthenticator extends AbstractOAuth2Authenticator
     protected function getCacheKey(): string
     {
         return TokenCache::key([
-            'driver'    => 'password',
-            'token_url' => $this->tokenUrl,
-            'client_id' => $this->clientId,
-            'user_hash' => hash('sha256', $this->username),
-            'scope'     => $this->scope ?? '',
+            'driver'             => 'password',
+            'token_url'          => $this->tokenUrl,
+            'client_id'          => $this->clientId,
+            'user_hash'          => hash('sha256', $this->username),
+            'scope'              => $this->scope ?? '',
+            'extra_token_params' => $this->extraTokenParams,
         ]);
     }
 

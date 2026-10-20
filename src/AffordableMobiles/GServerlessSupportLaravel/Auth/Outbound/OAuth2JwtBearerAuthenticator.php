@@ -66,12 +66,15 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     protected function getCacheKey(): string
     {
         return TokenCache::key([
-            'driver'    => 'jwt_bearer',
-            'token_url' => $this->tokenUrl,
-            'iss'       => $this->claims['iss'] ?? '',
-            'sub'       => $this->claims['sub'] ?? '',
-            'aud'       => $this->claims['aud'] ?? '',
-            'scope'     => $this->scope         ?? '',
+            'driver'             => 'jwt_bearer',
+            'token_url'          => $this->tokenUrl,
+            'grant_type'         => $this->grantType,
+            'iss'                => $this->claims['iss'] ?? '',
+            'sub'                => $this->claims['sub'] ?? '',
+            'aud'                => $this->claims['aud'] ?? '',
+            'claims'             => $this->claims,
+            'scope'              => $this->scope         ?? '',
+            'extra_token_params' => $this->extraTokenParams,
         ]);
     }
 

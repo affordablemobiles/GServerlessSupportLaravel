@@ -51,11 +51,12 @@ class OAuth2ClientCredentialsAuthenticator extends AbstractOAuth2Authenticator
     protected function getCacheKey(): string
     {
         return TokenCache::key([
-            'driver'    => 'client_credentials',
-            'token_url' => $this->tokenUrl,
-            'client_id' => $this->clientId,
-            'scope'     => $this->scope    ?? '',
-            'audience'  => $this->audience ?? '',
+            'driver'             => 'client_credentials',
+            'token_url'          => $this->tokenUrl,
+            'client_id'          => $this->clientId,
+            'scope'              => $this->scope    ?? '',
+            'audience'           => $this->audience ?? '',
+            'extra_token_params' => $this->extraTokenParams,
         ]);
     }
 

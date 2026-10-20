@@ -4,13 +4,19 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient;
 
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\OutboundAuthenticationException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Listeners\OutboundHttpTelemetryListener;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\Soap\Exceptions\SoapTransportException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Soap\SoapClient;
-use AffordableMobiles\GServerlessSupportLaravel\Support\CertificateMaterializer;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Foundation\Exceptions\Handler;
+use Illuminate\Http\Client\HttpClientException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
@@ -61,9 +67,31 @@ class HttpClientServiceProvider extends ServiceProvider
             Http::globalMiddleware(static fn (callable $handler): callable => AuthTokenMiddleware::factory()($handler));
         }
 
-        // 4. Automated Error Reporting telemetry for outbound HTTP calls
+        // 4. Automated Error Reporting telemetry for outbound HTTP calls & exception deduplication
         if ($config->get('gserverlesssupport.http-client.telemetry.enabled', true)) {
             $events->subscribe(OutboundHttpTelemetryListener::class);
+
+            if ($this->app->bound(ExceptionHandler::class)) {
+                try {
+                    $handler = $this->app->make(ExceptionHandler::class);
+                    if ($handler instanceof Handler) {
+                        $handler->dontReportDuplicates();
+                        $handler->dontReportWhen(static function (\Throwable $e): bool {
+                            if ($e instanceof UpstreamHttpException || $e instanceof OutboundAuthenticationException) {
+                                return false;
+                            }
+
+                            $prev = $e->getPrevious();
+
+                            return $prev instanceof HttpClientException
+                                || $prev instanceof SoapTransportException
+                                || $prev instanceof OutboundAuthenticationException;
+                        });
+                    }
+                } catch (\Throwable) {
+                    // Ignore if custom ExceptionHandler does not support dontReportWhen
+                }
+            }
         }
 
         // 5. Register withOutboundAuth macro on PendingRequest and Http facade
@@ -86,8 +114,7 @@ class HttpClientServiceProvider extends ServiceProvider
                 $inMemory,
             );
 
-            return $this->withOptions($options);
-        });
+            return $this->withOptions($options);\n        });
 
         // 7. Register Http::soap() and PendingRequest::soap() macros for native Http-backed SoapClient
         PendingRequest::macro('soap', function (?string $wsdl = null, array $options = []): SoapClient {
@@ -130,7 +157,28 @@ class HttpClientServiceProvider extends ServiceProvider
             }
         });
 
-        // 10. Reset request-scoped runtime auth registry at the end of request lifecycle
+        // 10. Register Response::sentHeader() macro for inspecting headers sent on the wire
+        Response::macro('sentHeader', function (string $name): ?string {
+            /** @var Response $this */
+            $sentRequest = AuthTokenMiddleware::getSentRequest($this->toPsrResponse());
+            if (null !== $sentRequest && $sentRequest->hasHeader($name)) {
+                $value = $sentRequest->getHeaderLine($name);
+                if ('' !== $value) {
+                    return $value;
+                }
+            }
+
+            $psrRequest = $this->transferStats?->getRequest() ?? $sentRequest;
+            if (null === $psrRequest) {
+                return null;
+            }
+
+            $value = $psrRequest->getHeaderLine($name);
+
+            return '' !== $value ? $value : null;
+        });
+
+        // 11. Reset request-scoped runtime auth registry at the end of request lifecycle
         if (method_exists($this->app, 'terminating')) {
             $this->app->terminating(static function (): void {
                 OutboundAuth::clearRequestMap();

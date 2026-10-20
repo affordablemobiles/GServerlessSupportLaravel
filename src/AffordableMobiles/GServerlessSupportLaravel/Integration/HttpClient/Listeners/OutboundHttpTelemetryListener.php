@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Listeners;
 
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamClientException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamServerException;
-use AffordableMobiles\GServerlessSupportLaravel\Support\UriMatcher;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
+use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\Response;
 
 class OutboundHttpTelemetryListener
@@ -70,7 +72,7 @@ class OutboundHttpTelemetryListener
 
         [$host, $path] = UriMatcher::parseUri($event->request->url());
 
-        if (!$this->shouldReportResponse($host, $path, $response)) {
+        if (!$this->shouldReportResponse($host, $path, $response, $event->request)) {
             return;
         }
 
@@ -84,7 +86,7 @@ class OutboundHttpTelemetryListener
     /**
      * Determine whether an HTTP response error should be reported based on status and host configuration.
      */
-    protected function shouldReportResponse(string $host, string $path, Response $response): bool
+    protected function shouldReportResponse(string $host, string $path, Response $response, ?Request $request = null): bool
     {
         $hostConfig = $this->resolveHostConfig($host, $path);
 
@@ -94,10 +96,13 @@ class OutboundHttpTelemetryListener
 
         $status = $response->status();
 
+        // If 401 is on an initial retryable OAuth2 / WS-Trust attempt, AuthTokenMiddleware will transparently evict and retry once
+        if (401 === $status && AuthTokenMiddleware::isInitialRetryableAttempt($request?->toPsrRequest(), $response->toPsrResponse())) {
+            return false;
+        }
+
         // 5xx Server Errors
         if ($response->serverError()) {
-            // Per W3C SOAP specs, SOAP servers return HTTP 500 when returning a <soap:Fault>.
-            // If the fault is a client/sender validation fault, do not report it as an upstream 5xx outage.
             if ($this->isSoapClientFault($response)) {
                 return false;
             }

@@ -10,11 +10,12 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\AbstractOAuth2Auth
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\ChainAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\GoogleOAuth2Authenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\GoogleOidcAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\WsTrustAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\OAuth2;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\OIDC;
-use AffordableMobiles\GServerlessSupportLaravel\Support\CertificateMaterializer;
-use AffordableMobiles\GServerlessSupportLaravel\Support\UriMatcher;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Promise\PromiseInterface;
 use Psr\Http\Message\RequestInterface;
@@ -24,10 +25,33 @@ use Psr\Http\Message\UriInterface;
 /**
  * AuthTokenMiddleware is a Guzzle Middleware that adds outbound authentication
  * to requests, supporting Google IAP/OIDC, Google OAuth2, OAuth 2.0 (RFC 6749 / RFC 7523),
- * OAuth 1.0a TBA (RFC 5849), and custom API keys.
+ * OAuth 1.0a TBA (RFC 5849), WS-Trust, and custom API keys.
  */
 class AuthTokenMiddleware
 {
+    public const RETRYABLE_AUTH_HEADER = 'X-GServerless-Retryable-Auth';
+
+    /**
+     * Maps PSR-7 ResponseInterface instances to the final mutated PSR-7 RequestInterface.
+     *
+     * @var null|\WeakMap<ResponseInterface,RequestInterface>
+     */
+    private static ?\WeakMap $sentRequests = null;
+
+    /**
+     * Tracks initial PSR-7 RequestInterface instances that are eligible for single-retry on 401.
+     *
+     * @var null|\WeakMap<RequestInterface,bool>
+     */
+    private static ?\WeakMap $retryableRequests = null;
+
+    /**
+     * Tracks initial 401 PSR-7 ResponseInterface instances that are being retried.
+     *
+     * @var null|\WeakMap<ResponseInterface,bool>
+     */
+    private static ?\WeakMap $retriedResponses = null;
+
     /**
      * @var null|callable
      */
@@ -70,7 +94,8 @@ class AuthTokenMiddleware
             }
             $options['_gserverless_auth_applied'] = true;
 
-            $authenticator = $this->resolveAuthenticator($request, $options);
+            $initialRequest = $request;
+            $authenticator  = $this->resolveAuthenticator($request, $options);
 
             if (null !== $authenticator) {
                 try {
@@ -85,27 +110,46 @@ class AuthTokenMiddleware
                 }
             }
 
-            /** @var PromiseInterface $promise */
-            $promise = $handler($request, $options);
-
-            // Handle automatic single re-auth retry on 401 Unauthorized for cached OAuth2 tokens
+            // Handle automatic single re-auth retry on 401 Unauthorized for cached OAuth2 / WS-Trust tokens
             $canRetry = empty($options['_auth_retried']) && (
                 $authenticator instanceof AbstractOAuth2Authenticator
+                || $authenticator instanceof WsTrustAuthenticator
                 || ($authenticator instanceof ChainAuthenticator && $authenticator->hasOAuth2Authenticator())
             );
 
+            $wireRequest = $request;
             if ($canRetry) {
+                $wireRequest = $request->withHeader(self::RETRYABLE_AUTH_HEADER, '1');
+                self::markRetryableRequest($wireRequest);
+                self::markRetryableRequest($request);
+            }
+
+            /** @var PromiseInterface $promise */
+            $promise = $handler($wireRequest, $options);
+
+            if ($canRetry && null !== $authenticator) {
                 return $promise->then(
-                    function (ResponseInterface $response) use ($handler, $request, $options, $authenticator) {
-                        if (401 === $response->getStatusCode()) {
-                            return $this->retryWithFreshToken($handler, $request, $options, $authenticator);
+                    function (ResponseInterface $response) use ($handler, $initialRequest, $request, $options, $authenticator) {
+                        self::recordSentRequest($response, $request);
+
+                        if ($this->shouldRetryAuthResponse($response, $authenticator)) {
+                            self::markResponseRetried($response);
+
+                            return $this->retryWithFreshToken($handler, $initialRequest, $options, $authenticator);
                         }
 
                         return $response;
                     },
-                    function (\Throwable $reason) use ($handler, $request, $options, $authenticator) {
-                        if ($reason instanceof BadResponseException && 401 === $reason->getResponse()->getStatusCode()) {
-                            return $this->retryWithFreshToken($handler, $request, $options, $authenticator);
+                    function (\Throwable $reason) use ($handler, $initialRequest, $request, $options, $authenticator) {
+                        if ($reason instanceof BadResponseException) {
+                            $errResponse = $reason->getResponse();
+                            self::recordSentRequest($errResponse, $request);
+
+                            if ($this->shouldRetryAuthResponse($errResponse, $authenticator)) {
+                                self::markResponseRetried($errResponse);
+
+                                return $this->retryWithFreshToken($handler, $initialRequest, $options, $authenticator);
+                            }
                         }
 
                         throw $reason;
@@ -113,8 +157,57 @@ class AuthTokenMiddleware
                 );
             }
 
-            return $promise;
+            return $promise->then(
+                static function (ResponseInterface $response) use ($request): ResponseInterface {
+                    self::recordSentRequest($response, $request);
+
+                    return $response;
+                }
+            );
         };
+    }
+
+    /**
+     * Retrieve the final mutated PSR-7 RequestInterface that produced the given ResponseInterface.
+     */
+    public static function getSentRequest(ResponseInterface $response): ?RequestInterface
+    {
+        if (null === self::$sentRequests || !isset(self::$sentRequests[$response])) {
+            return null;
+        }
+
+        return self::$sentRequests[$response];
+    }
+
+    /**
+     * Record the final mutated PSR-7 RequestInterface for a given ResponseInterface.
+     */
+    public static function recordSentRequest(ResponseInterface $response, RequestInterface $request): void
+    {
+        self::$sentRequests ??= new \WeakMap();
+        self::$sentRequests[$response] = $request->withoutHeader(self::RETRYABLE_AUTH_HEADER);
+    }
+
+    /**
+     * Check whether a 401 response corresponds to an initial pre-retry attempt that AuthTokenMiddleware will retry.
+     */
+    public static function isInitialRetryableAttempt(?RequestInterface $request, ?ResponseInterface $response = null): bool
+    {
+        if (null !== $response && null !== self::$retriedResponses && isset(self::$retriedResponses[$response])) {
+            return true;
+        }
+
+        if (null !== $request) {
+            if ($request->hasHeader(self::RETRYABLE_AUTH_HEADER)) {
+                return true;
+            }
+
+            if (null !== self::$retryableRequests && isset(self::$retryableRequests[$request])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -191,6 +284,41 @@ class AuthTokenMiddleware
         return new static($audienceSource, $tokenTypeSource, $audienceMap);
     }
 
+    protected static function markRetryableRequest(RequestInterface $request): void
+    {
+        self::$retryableRequests ??= new \WeakMap();
+        self::$retryableRequests[$request] = true;
+    }
+
+    protected static function markResponseRetried(ResponseInterface $response): void
+    {
+        self::$retriedResponses ??= new \WeakMap();
+        self::$retriedResponses[$response] = true;
+    }
+
+    protected function shouldRetryAuthResponse(ResponseInterface $response, RequestAuthenticatorInterface $authenticator): bool
+    {
+        $status = $response->getStatusCode();
+
+        if (401 === $status) {
+            return true;
+        }
+
+        if (500 === $status && ($authenticator instanceof WsTrustAuthenticator || $authenticator instanceof ChainAuthenticator)) {
+            $bodyStream = $response->getBody();
+            $body       = (string) $bodyStream;
+            if ($bodyStream->isSeekable()) {
+                $bodyStream->rewind();
+            }
+
+            if (str_contains($body, 'FailedAuthentication') || str_contains($body, 'ExpiredSecurityToken') || str_contains($body, 'InvalidSecurityToken')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Resolve the appropriate authenticator for the outbound request,
      * and apply any matched transport options (proxy, verify, mTLS).
@@ -226,7 +354,6 @@ class AuthTokenMiddleware
 
         // 4. Default dynamic resolution via request map, audience map & UriMatcher
         if ('google_dynamic' === $auth) {
-            // Check request-scoped runtime map first (e.g. registered by Route Middleware or ConfigController)
             $requestMap = OutboundAuth::getRequestMap();
             if (!empty($requestMap)) {
                 $matched = UriMatcher::match($requestMap, $request->getUri());
@@ -239,7 +366,6 @@ class AuthTokenMiddleware
                 }
             }
 
-            // Fallback to configured global audience / outbound auth map
             $matched = UriMatcher::match($this->audienceMap, $request->getUri());
 
             if (null !== $matched) {
@@ -332,19 +458,21 @@ class AuthTokenMiddleware
         callable $handler,
         RequestInterface $request,
         array $options,
-        AbstractOAuth2Authenticator|ChainAuthenticator $authenticator,
+        AbstractOAuth2Authenticator|ChainAuthenticator|WsTrustAuthenticator $authenticator,
     ): PromiseInterface {
         $authenticator->invalidateToken();
 
         $retryOptions                  = $options;
         $retryOptions['_auth_retried'] = true;
 
-        if ($request->getBody()->isSeekable()) {
-            $request->getBody()->rewind();
+        $cleanRequest = $request->withoutHeader(self::RETRYABLE_AUTH_HEADER);
+
+        if ($cleanRequest->getBody()->isSeekable()) {
+            $cleanRequest->getBody()->rewind();
         }
 
         try {
-            $freshRequest = $authenticator->authenticate($request, $retryOptions);
+            $freshRequest = $authenticator->authenticate($cleanRequest, $retryOptions);
             $freshRequest = $this->synchronizeRequestBody($freshRequest);
         } catch (OutboundAuthenticationException $e) {
             if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {
@@ -354,7 +482,16 @@ class AuthTokenMiddleware
             throw $e;
         }
 
-        return $handler($freshRequest, $retryOptions);
+        /** @var PromiseInterface $retryPromise */
+        $retryPromise = $handler($freshRequest, $retryOptions);
+
+        return $retryPromise->then(
+            static function (ResponseInterface $response) use ($freshRequest): ResponseInterface {
+                self::recordSentRequest($response, $freshRequest);
+
+                return $response;
+            }
+        );
     }
 
     /**
@@ -428,10 +565,10 @@ class AuthTokenMiddleware
     }
 
     /**
-     * Does the URL belong to Google Cloud Functions (GCF)?
+     * Determine if URI is a Google Cloud Function.
      */
-    protected static function isCloudFunction(UriInterface $request_uri): bool
+    private static function isCloudFunction(UriInterface $uri): bool
     {
-        return str_ends_with($request_uri->getHost(), '.cloudfunctions.net');
+        return str_ends_with($uri->getHost(), '.cloudfunctions.net');
     }
 }

@@ -6,8 +6,10 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Integration\Soap;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Soap\Exceptions\SoapTransportException;
-use AffordableMobiles\GServerlessSupportLaravel\Support\CertificateMaterializer;
 use GuzzleHttp\Psr7\Message;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -24,7 +26,22 @@ class SoapClient extends \SoapClient
     /**
      * @var array<string,string>
      */
+    protected array $lastSentHeadersMap = [];
+
+    /**
+     * @var array<string,string>
+     */
+    protected array $lastResolvedHeaders = [];
+
+    /**
+     * @var array<string,mixed>
+     */
     protected array $customHeaders = [];
+
+    /**
+     * @var array<\SoapHeader>
+     */
+    protected array $soapHeaders = [];
 
     /**
      * @var array<string,mixed>
@@ -86,8 +103,9 @@ class SoapClient extends \SoapClient
         int $version,
         bool|int $oneWay = false,
     ): ?string {
-        $contentType = $this->resolveContentType($action, $version);
-        $headers     = $this->resolveHeaders($action, $version, $contentType);
+        $contentType               = $this->resolveContentType($action, $version);
+        $headers                   = $this->resolveHeaders($action, $version, $contentType);
+        $this->lastResolvedHeaders = $headers;
 
         $pendingRequest = $this->buildPendingRequest()
             ->withHeaders($headers)
@@ -116,7 +134,7 @@ class SoapClient extends \SoapClient
             );
         }
 
-        // Record wire headers for __getLastRequestHeaders() and __getLastResponseHeaders()
+        // Record wire headers for __getLastRequestHeaders(), __getLastResponseHeaders(), and getLastRequestHeader()
         $this->recordWireMetadata($response, $location);
 
         if ((bool) $oneWay) {
@@ -169,9 +187,113 @@ class SoapClient extends \SoapClient
     }
 
     /**
+     * Get the value of a specific HTTP header sent on the last SOAP request (case-insensitive).
+     */
+    public function getLastRequestHeader(string $name): ?string
+    {
+        return $this->lastSentHeadersMap[strtolower($name)] ?? null;
+    }
+
+    /**
+     * Attach a SOAP header to the envelope.
+     * If $data is an associative array, scalar values are automatically wrapped in \SoapVar(..., XSD_ANYTYPE).
+     */
+    public function withSoapHeader(
+        \SoapHeader|string $namespaceOrHeader,
+        ?string $name = null,
+        mixed $data = null,
+        bool $mustUnderstand = false,
+    ): self {
+        if ($namespaceOrHeader instanceof \SoapHeader) {
+            $this->soapHeaders[] = $namespaceOrHeader;
+        } else {
+            if (\is_array($data)) {
+                $wrapped = [];
+                foreach ($data as $k => $v) {
+                    $wrapped[$k] = ($v instanceof \SoapVar || $v instanceof \stdClass)
+                        ? $v
+                        : new \SoapVar(HeaderValueResolver::resolve($v), XSD_ANYTYPE);
+                }
+                $data = $wrapped;
+            }
+            $this->soapHeaders[] = new \SoapHeader($namespaceOrHeader, (string) $name, $data, $mustUnderstand);
+        }
+
+        $this->__setSoapHeaders($this->soapHeaders);
+
+        return $this;
+    }
+
+    /**
+     * Attach multiple SOAP headers to the envelope.
+     *
+     * @param array<\SoapHeader> $headers
+     */
+    public function withSoapHeaders(array $headers): self
+    {
+        foreach ($headers as $header) {
+            $this->withSoapHeader($header);
+        }
+
+        return $this;
+    }
+
+    /**
+     * Attach a standard OASIS WS-Security <wsse:UsernameToken> header to the SOAP envelope.
+     */
+    public function withWsseUsernameToken(string $username, string $password, bool $digest = false): self
+    {
+        $wsseNs = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd';
+        $wsuNs  = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd';
+
+        if ($digest) {
+            $nonceRaw     = random_bytes(16);
+            $nonceB64     = base64_encode($nonceRaw);
+            $created      = gmdate('Y-m-d\TH:i:s\Z');
+            $passwordHash = base64_encode(sha1($nonceRaw.$created.$password, true));
+            $passType     = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest';
+            $encodingType = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary';
+
+            $xml = \sprintf(
+                '<wsse:Security xmlns:wsse="%s" xmlns:wsu="%s"><wsse:UsernameToken><wsse:Username>%s</wsse:Username><wsse:Password Type="%s">%s</wsse:Password><wsse:Nonce EncodingType="%s">%s</wsse:Nonce><wsu:Created>%s</wsu:Created></wsse:UsernameToken></wsse:Security>',
+                $wsseNs,
+                $wsuNs,
+                htmlspecialchars($username, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
+                $passType,
+                htmlspecialchars($passwordHash, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
+                $encodingType,
+                htmlspecialchars($nonceB64, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
+                $created,
+            );
+        } else {
+            $passType = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordText';
+
+            $xml = \sprintf(
+                '<wsse:Security xmlns:wsse="%s"><wsse:UsernameToken><wsse:Username>%s</wsse:Username><wsse:Password Type="%s">%s</wsse:Password></wsse:UsernameToken></wsse:Security>',
+                $wsseNs,
+                htmlspecialchars($username, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
+                $passType,
+                htmlspecialchars($password, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
+            );
+        }
+
+        return $this->withSoapHeader(new \SoapHeader($wsseNs, 'Security', new \SoapVar($xml, XSD_ANYXML)));
+    }
+
+    /**
+     * Get the configured SOAP headers array.
+     *
+     * @return array<\SoapHeader>
+     */
+    public function getSoapHeaders(): array
+    {
+        return $this->soapHeaders;
+    }
+
+    /**
      * Add custom HTTP headers to outgoing SOAP requests.
      *
-     * @param array<string,string> $headers
+     * @param array<string,mixed> $headers
      */
     public function withHeaders(array $headers): self
     {
@@ -183,7 +305,7 @@ class SoapClient extends \SoapClient
     /**
      * Set a single custom HTTP header.
      */
-    public function withHeader(string $name, string $value): self
+    public function withHeader(string $name, mixed $value): self
     {
         $this->customHeaders[$name] = $value;
 
@@ -291,7 +413,7 @@ class SoapClient extends \SoapClient
         }
 
         if (!empty($this->customHeaders)) {
-            $pending->withHeaders($this->customHeaders);
+            $pending->withHeaders(HeaderValueResolver::resolveAll($this->customHeaders));
         }
 
         return $pending;
@@ -329,6 +451,11 @@ class SoapClient extends \SoapClient
         if (isset($options['headers'])) {
             $this->withHeaders((array) $options['headers']);
             unset($options['headers']);
+        }
+
+        if (isset($options['soap_headers']) && \is_array($options['soap_headers'])) {
+            $this->withSoapHeaders($options['soap_headers']);
+            unset($options['soap_headers']);
         }
 
         if (isset($options['timeout'])) {
@@ -375,7 +502,7 @@ class SoapClient extends \SoapClient
             $headers['SOAPAction'] = '"'.trim($action, '"').'"';
         }
 
-        return array_merge($headers, $this->customHeaders);
+        return array_merge($headers, HeaderValueResolver::resolveAll($this->customHeaders));
     }
 
     /**
@@ -396,7 +523,13 @@ class SoapClient extends \SoapClient
             }
 
             @ini_set('soap.wsdl_cache_dir', $dir);
-            $options['cache_wsdl'] ??= \defined('WSDL_CACHE_BOTH') ? WSDL_CACHE_BOTH : 3;
+            $defaultCache          = \defined('WSDL_CACHE_BOTH') ? WSDL_CACHE_BOTH : 3;
+            $options['cache_wsdl'] ??= $defaultCache;
+
+            $cacheNone = \defined('WSDL_CACHE_NONE') ? WSDL_CACHE_NONE : 0;
+            if ($options['cache_wsdl'] !== $cacheNone) {
+                @ini_set('soap.wsdl_cache_enabled', '1');
+            }
         } catch (\Throwable) {
             // Ignore cache directory failure
         }
@@ -524,7 +657,14 @@ class SoapClient extends \SoapClient
      */
     protected function recordWireMetadata(Response $response, string $location): void
     {
-        $psrResponse = $response->toPsrResponse();
+        $psrResponse     = $response->toPsrResponse();
+        $sentRequest     = AuthTokenMiddleware::getSentRequest($psrResponse);
+        $transferRequest = $response->transferStats?->getRequest();
+        $psrRequest      = $sentRequest ?? $transferRequest;
+
+        if (null !== $psrRequest) {
+            $this->lastRequestBody = (string) $psrRequest->getBody();
+        }
 
         // 1. Response wire formatting
         $statusLine = \sprintf(
@@ -544,9 +684,26 @@ class SoapClient extends \SoapClient
         $this->lastResponseHeaders = $statusLine.$resHeaders;
         $this->lastResponseBody    = $response->body();
 
-        // 2. Request wire formatting
-        $psrRequest = $response->transferStats?->getRequest();
-        if ($psrRequest) {
+        // 2. Sent headers map (case-insensitive)
+        $this->lastSentHeadersMap = [];
+        foreach ($this->lastResolvedHeaders as $name => $val) {
+            $this->lastSentHeadersMap[strtolower((string) $name)] = (string) $val;
+        }
+
+        if (null !== $transferRequest) {
+            foreach ($transferRequest->getHeaders() as $name => $values) {
+                $this->lastSentHeadersMap[strtolower((string) $name)] = implode(', ', $values);
+            }
+        }
+
+        if (null !== $sentRequest) {
+            foreach ($sentRequest->getHeaders() as $name => $values) {
+                $this->lastSentHeadersMap[strtolower((string) $name)] = implode(', ', $values);
+            }
+        }
+
+        // 3. Request wire formatting
+        if (null !== $psrRequest) {
             $reqLine = \sprintf(
                 "%s %s HTTP/%s\r\n",
                 $psrRequest->getMethod(),

@@ -11,6 +11,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exception
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Soap\Exceptions\SoapTransportException;
+use GuzzleHttp\Psr7\Request;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
@@ -88,8 +89,8 @@ class SoapClient extends \SoapClient
         $this->lastResponseHeaders = null;
         $this->lastResponseBody    = null;
 
-        $contentType              = $this->resolveContentType($action, $version);
-        $headers                  = $this->resolveHeaders($action, $version, $contentType);
+        $contentType               = $this->resolveContentType($action, $version);
+        $headers                   = $this->resolveHeaders($action, $version, $contentType);
         $this->lastResolvedHeaders = $headers;
 
         $pendingRequest = $this->buildPendingRequest()
@@ -119,8 +120,8 @@ class SoapClient extends \SoapClient
             }
 
             $prev = $response->serverError()
-                ? new UpstreamServerException($response->transferStats?->getRequest() ? new \Illuminate\Http\Client\Request($response->transferStats->getRequest()) : new \Illuminate\Http\Client\Request(new \GuzzleHttp\Psr7\Request('POST', $location, $headers, $request)), $response)
-                : new UpstreamClientException($response->transferStats?->getRequest() ? new \Illuminate\Http\Client\Request($response->transferStats->getRequest()) : new \Illuminate\Http\Client\Request(new \GuzzleHttp\Psr7\Request('POST', $location, $headers, $request)), $response);
+                ? new UpstreamServerException($response->transferStats?->getRequest() ? new \Illuminate\Http\Client\Request($response->transferStats->getRequest()) : new \Illuminate\Http\Client\Request(new Request('POST', $location, $headers, $request)), $response)
+                : new UpstreamClientException($response->transferStats?->getRequest() ? new \Illuminate\Http\Client\Request($response->transferStats->getRequest()) : new \Illuminate\Http\Client\Request(new Request('POST', $location, $headers, $request)), $response);
 
             throw SoapTransportException::fromHttpResponse($location, $action, $response->status(), $body, $prev);
         }
@@ -171,7 +172,7 @@ class SoapClient extends \SoapClient
      */
     public function withClientCert(
         array|string $cert,
-        null|array|string $key = null,
+        array|string|null $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,

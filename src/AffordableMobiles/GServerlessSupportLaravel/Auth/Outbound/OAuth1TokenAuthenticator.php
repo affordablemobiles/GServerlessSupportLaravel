@@ -35,6 +35,10 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
 
     public function authenticate(RequestInterface $request, array &$options = []): RequestInterface
     {
+        if ('' === trim($this->consumerKey) || '' === trim($this->tokenId)) {
+            throw new ConfigurationException('OAuth 1.0 authenticator requires non-empty consumerKey and tokenId');
+        }
+
         $oauthParams = [
             'oauth_consumer_key'     => $this->consumerKey,
             'oauth_token'            => $this->tokenId,
@@ -54,8 +58,7 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
         if ('' !== $query) {
             foreach ($this->parseRawParameterPairs($query, true) as [$k, $v]) {
                 $encodedPairs[] = [rawurlencode($k), rawurlencode($v)];
-            }
-        }
+            }\n        }
 
         // Include form-urlencoded body params if applicable
         $contentType = $request->getHeaderLine('Content-Type');

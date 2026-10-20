@@ -145,9 +145,11 @@ class OutboundHttpTelemetryListener
 
         $status = $response->status();
 
-        // If 401 is on an initial retryable OAuth2 / WS-Trust attempt, AuthTokenMiddleware will transparently evict and retry once
-        if (401 === $status && AuthTokenMiddleware::isInitialRetryableAttempt($request?->toPsrRequest(), $response->toPsrResponse())) {
-            return false;
+        // If 401 (or a retried 500 WS-Trust auth fault) is on an initial retryable attempt, AuthTokenMiddleware will transparently evict and retry once
+        if ((401 === $status || 500 === $status) && AuthTokenMiddleware::isInitialRetryableAttempt($request?->toPsrRequest(), $response->toPsrResponse())) {
+            if (401 === $status || $this->isSoapClientFault($response)) {
+                return false;
+            }
         }
 
         // 5xx Server Errors

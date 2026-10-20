@@ -56,8 +56,8 @@ class SoapClient extends \SoapClient
      */
     protected ?array $clientCert = null;
 
-    protected float|int|null $timeout        = null;
-    protected float|int|null $connectTimeout = null;
+    protected null|float|int $timeout        = null;
+    protected null|float|int $connectTimeout = null;
 
     protected ?PendingRequest $pendingRequest = null;
 
@@ -121,7 +121,7 @@ class SoapClient extends \SoapClient
             $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
 
             throw new SoapTransportException(
-                \sprintf('Could not connect to SOAP host [%s]: %s', $host, $e->getMessage()),
+                \sprintf('Could not connect to SOAP host [%s]: %s', $host, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                 'HTTP',
                 $e
             );
@@ -129,7 +129,7 @@ class SoapClient extends \SoapClient
             $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
 
             throw new SoapTransportException(
-                \sprintf('SOAP request to [%s] failed: %s', $host, $e->getMessage()),
+                \sprintf('SOAP request to [%s] failed: %s', $host, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                 'HTTP',
                 $e
             );
@@ -330,7 +330,7 @@ class SoapClient extends \SoapClient
      */
     public function withClientCert(
         array|string $cert,
-        array|string|null $key = null,
+        null|array|string $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,
@@ -545,6 +545,9 @@ class SoapClient extends \SoapClient
      */
     protected function resolveRemoteWsdl(string $wsdlUrl, array $options): string
     {
+        $cacheNone = \defined('WSDL_CACHE_NONE') ? WSDL_CACHE_NONE : 0;
+        $useCache  = ($options['cache_wsdl'] ?? 3) !== $cacheNone;
+
         $hash    = hash('sha256', $wsdlUrl);
         $baseDir = (string) config('gserverlesssupport.system_cache_path', CertificateMaterializer::DEFAULT_SYSTEM_CACHE_PATH);
         $dir     = $baseDir.'/wsdl';
@@ -555,7 +558,7 @@ class SoapClient extends \SoapClient
 
         $cachedFile = $dir.'/wsdl_'.$hash.'.wsdl';
 
-        if (!file_exists($cachedFile)) {
+        if (!$useCache || !file_exists($cachedFile)) {
             $request = $this->buildPendingRequest();
 
             if (isset($options['proxy'])) {

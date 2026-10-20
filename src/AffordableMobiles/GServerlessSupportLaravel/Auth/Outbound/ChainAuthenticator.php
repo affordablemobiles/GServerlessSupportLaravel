@@ -70,4 +70,22 @@ class ChainAuthenticator implements RequestAuthenticatorInterface
 
         return false;
     }
+
+    /**
+     * Check if any child authenticator is a WsTrustAuthenticator.
+     */
+    public function hasWsTrustAuthenticator(): bool
+    {
+        foreach ($this->authenticators as $authenticator) {
+            if ($authenticator instanceof WsTrustAuthenticator) {
+                return true;
+            }
+
+            if ($authenticator instanceof self && $authenticator->hasWsTrustAuthenticator()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

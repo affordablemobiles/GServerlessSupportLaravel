@@ -53,8 +53,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         protected readonly string $soapAction = self::DEFAULT_SOAP_ACTION,
         protected readonly string $trustNamespace = self::DEFAULT_TRUST_NS,
         protected readonly string $wsseNamespace = self::DEFAULT_WSSE_NS,
-        protected readonly array|string|null $cert = null,
-        protected readonly array|string|null $key = null,
+        protected readonly null|array|string $cert = null,
+        protected readonly null|array|string $key = null,
         protected readonly ?string $certPassword = null,
         protected readonly bool $inMemoryCert = true,
         protected readonly array $stsClientOptions = [],
@@ -144,25 +144,30 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $runtimeBlob = isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl']) && \defined('CURLOPT_SSLCERT_BLOB')
             ? ($runtimeOptions['curl'][CURLOPT_SSLCERT_BLOB] ?? null)
             : null;
+        $runtimeKeyBlob = isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl']) && \defined('CURLOPT_SSLKEY_BLOB')
+            ? ($runtimeOptions['curl'][CURLOPT_SSLKEY_BLOB] ?? null)
+            : null;
 
         $certIdentity = array_filter([
-            'cert'         => $this->cert,
-            'key'          => $this->key,
-            'runtime_cert' => $runtimeCert,
-            'runtime_key'  => $runtimeKey,
-            'runtime_blob' => $runtimeBlob,
+            'cert'             => $this->cert,
+            'key'              => $this->key,
+            'runtime_cert'     => $runtimeCert,
+            'runtime_key'      => $runtimeKey,
+            'runtime_blob'     => $runtimeBlob,
+            'runtime_key_blob' => $runtimeKeyBlob,
         ], static fn (mixed $v): bool => null !== $v && '' !== $v);
 
-        $certFingerprint = !empty($certIdentity) ? hash('sha256', serialize($certIdentity)) : '';
-
         return TokenCache::key([
-            'driver'           => 'ws_trust',
-            'sts_url'          => $this->stsUrl,
-            'sts_wsdl'         => $this->stsWsdl ?? '',
-            'sts_operation'    => $this->stsOperation,
-            'token_type'       => $this->tokenType,
-            'claims'           => $claims,
-            'cert_fingerprint' => $certFingerprint,
+            'driver'             => 'ws_trust',
+            'sts_url'            => $this->stsUrl,
+            'sts_wsdl'           => $this->stsWsdl ?? '',
+            'sts_operation'      => $this->stsOperation,
+            'request_type'       => $this->requestType,
+            'trust_namespace'    => $this->trustNamespace,
+            'token_type'         => $this->tokenType,
+            'claims'             => $claims,
+            'cert_identity'      => $certIdentity,
+            'sts_client_options' => $this->stsClientOptions,
         ]);
     }
 
@@ -245,7 +250,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $pendingRequest  = Http::withOptions($clientOptions);
 
         $useWsdl = null !== $this->stsWsdl
-            && ''       !== $this->stsWsdl
+            && '' !== $this->stsWsdl
             && (file_exists($this->stsWsdl) || str_starts_with($this->stsWsdl, 'http://') || str_starts_with($this->stsWsdl, 'https://'));
 
         if ($useWsdl) {
@@ -275,7 +280,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                 throw new TokenExchangeException(
-                    message: \sprintf("[%s] SOAP %s -> STS Token Exchange Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsOperation, $sanitizedStsUrl, $e->getMessage()),
+                    message: \sprintf("[%s] SOAP %s -> STS Token Exchange Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsOperation, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
                     previous: $e,
                     tokenEndpoint: $sanitizedStsUrl,
@@ -312,7 +317,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                 throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> STS Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedStsUrl, $e->getMessage()),
+                    message: \sprintf("[%s] POST -> STS Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
                     previous: $e,
                     tokenEndpoint: $sanitizedStsUrl,
@@ -576,6 +581,13 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         libxml_use_internal_errors($prevUseInternalErrors);
 
         if ($tokenLoaded && $tokenDoc->documentElement instanceof \DOMElement) {
+            $existingSecurityNodes = $xpath->query('./*[local-name()="Security"]', $headerNode);
+            if (false !== $existingSecurityNodes) {
+                foreach ($existingSecurityNodes as $existingSec) {
+                    $headerNode->removeChild($existingSec);
+                }
+            }
+
             $tokenRoot = $tokenDoc->documentElement;
             if ('Security' === $tokenRoot->localName) {
                 $imported = $doc->importNode($tokenRoot, true);

@@ -111,17 +111,24 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
      */
     protected function appendEffectiveAuthIdentity(string $baseKey, array $runtimeOptions = []): string
     {
+        $tokenCurl = isset($this->tokenClientOptions['curl']) && \is_array($this->tokenClientOptions['curl'])
+            ? $this->tokenClientOptions['curl']
+            : [];
+        $runtimeCurl = isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl'])
+            ? $runtimeOptions['curl']
+            : [];
+
         $authIdentity = [
-            'token_response_key'   => 'access_token' !== $this->tokenResponseKey ? $this->tokenResponseKey : null,
-            'token_client_auth'    => $this->tokenClientOptions['auth']    ?? null,
-            'token_client_headers' => $this->tokenClientOptions['headers'] ?? null,
-            'token_client_cert'    => $this->tokenClientOptions['cert']    ?? null,
-            'token_client_ssl_key' => $this->tokenClientOptions['ssl_key'] ?? null,
-            'runtime_cert'         => $runtimeOptions['cert']              ?? null,
-            'runtime_ssl_key'      => $runtimeOptions['ssl_key']           ?? null,
-            'runtime_curl_cert'    => isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl']) && \defined('CURLOPT_SSLCERT_BLOB')
-                ? ($runtimeOptions['curl'][CURLOPT_SSLCERT_BLOB] ?? null)
-                : null,
+            'token_response_key'    => 'access_token' !== $this->tokenResponseKey ? $this->tokenResponseKey : null,
+            'token_client_auth'     => $this->tokenClientOptions['auth']    ?? null,
+            'token_client_headers'  => $this->tokenClientOptions['headers'] ?? null,
+            'token_client_cert'     => $this->tokenClientOptions['cert']    ?? null,
+            'token_client_ssl_key'  => $this->tokenClientOptions['ssl_key'] ?? null,
+            'token_client_curl'     => $tokenCurl,
+            'runtime_cert'          => $runtimeOptions['cert']    ?? null,
+            'runtime_ssl_key'       => $runtimeOptions['ssl_key'] ?? null,
+            'runtime_curl_cert'     => \defined('CURLOPT_SSLCERT_BLOB') ? ($runtimeCurl[CURLOPT_SSLCERT_BLOB] ?? null) : null,
+            'runtime_curl_key'      => \defined('CURLOPT_SSLKEY_BLOB') ? ($runtimeCurl[CURLOPT_SSLKEY_BLOB] ?? null) : null,
         ];
 
         $filtered = array_filter($authIdentity, static fn (mixed $v): bool => null !== $v && [] !== $v && '' !== $v);
@@ -129,18 +136,9 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
             return $baseKey;
         }
 
-        $safe = [];
-        foreach ($filtered as $k => $v) {
-            if (\is_array($v)) {
-                $safe[$k] = array_map(static fn (mixed $item): string => \is_scalar($item) ? (string) $item : (\is_object($item) ? $item::class.':'.spl_object_id($item) : \gettype($item)), $v);
-            } elseif (\is_scalar($v)) {
-                $safe[$k] = (string) $v;
-            } else {
-                $safe[$k] = \gettype($v);
-            }
-        }
+        $normalized = TokenCache::normalizeForKey($filtered);
 
-        return $baseKey.'_'.hash('sha256', serialize($safe));
+        return $baseKey.'_'.hash('sha256', serialize($normalized));
     }
 
     /**
@@ -237,7 +235,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                 throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, $e->getMessage()),
+                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
                     previous: $e,
                     tokenEndpoint: $sanitizedTokenUrl,
@@ -261,7 +259,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
 
                 throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, $e->getMessage()),
+                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
                     previous: $e,
                     tokenEndpoint: $sanitizedTokenUrl,

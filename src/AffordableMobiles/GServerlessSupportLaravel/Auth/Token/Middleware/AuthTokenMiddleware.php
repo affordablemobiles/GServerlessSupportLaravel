@@ -333,7 +333,10 @@ class AuthTokenMiddleware
             return true;
         }
 
-        if (500 === $status && ($authenticator instanceof WsTrustAuthenticator || $authenticator instanceof ChainAuthenticator)) {
+        $isWsTrust = $authenticator instanceof WsTrustAuthenticator
+            || ($authenticator instanceof ChainAuthenticator && $authenticator->hasWsTrustAuthenticator());
+
+        if (500 === $status && $isWsTrust) {
             $bodyStream = $response->getBody();
             $body       = (string) $bodyStream;
             if ($bodyStream->isSeekable()) {

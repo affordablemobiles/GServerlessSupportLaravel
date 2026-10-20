@@ -1,24 +1,26 @@
 name: CI
 
 on:
+  pull_request:
   push:
     branches:
-      - '**'
-  pull_request:
-    branches:
-      - '**'
+      - php8.3-laravel12.x
+      - main
+      - master
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
   ci:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
       - name: Generate GitHub App Token
         id: generate-token
         uses: actions/create-github-app-token@v1
@@ -26,6 +28,9 @@ jobs:
           app-id: ${{ secrets.COMPOSER_AUTH_APP_ID }}
           private-key: ${{ secrets.COMPOSER_AUTH_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2

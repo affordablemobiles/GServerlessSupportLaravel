@@ -211,30 +211,38 @@ class OutboundHttpTelemetryListener
             return false;
         }
 
-        $xpath = new \DOMXPath($doc);
+        $stripPrefix = static fn (string $qname): string => str_contains($qname, ':')
+            ? substr($qname, (int) strpos($qname, ':') + 1)
+            : $qname;
 
-        // SOAP 1.1: <Fault><faultcode> and SOAP 1.2: <Fault><Code><Value> (plus optional <Subcode><Value>)
-        $codeNodes = $xpath->query(
-            '//*[local-name()="Fault"]/*[local-name()="faultcode"] | //*[local-name()="Fault"]/*[local-name()="Code"]//*[local-name()="Value"]'
-        );
-
-        if (false === $codeNodes || 0 === $codeNodes->length) {
-            return false;
-        }
-
-        foreach ($codeNodes as $node) {
-            $rawCode = trim((string) $node->textContent);
-            if ('' === $rawCode) {
+        foreach ($doc->getElementsByTagName('*') as $element) {
+            if (0 !== strcasecmp($stripPrefix($element->nodeName), 'Fault')) {
                 continue;
             }
 
-            // Strip XML namespace prefix if present (e.g. 'soap:Client.Authentication' -> 'Client.Authentication')
-            $unprefixed = str_contains($rawCode, ':')
-                ? substr($rawCode, (int) strpos($rawCode, ':') + 1)
-                : $rawCode;
+            foreach ($element->getElementsByTagName('*') as $child) {
+                $childName  = $stripPrefix($child->nodeName);
+                $parentName = $child->parentNode instanceof \DOMElement
+                    ? $stripPrefix($child->parentNode->nodeName)
+                    : '';
 
-            if (1 === preg_match('/^(Client|Sender|FailedAuthentication|Validation|Invalid)(\b|\.)/i', $unprefixed)) {
-                return true;
+                $isFaultCode = 0 === strcasecmp($childName, 'faultcode');
+                $isCodeValue = 0 === strcasecmp($childName, 'Value')
+                    && (0 === strcasecmp($parentName, 'Code') || 0 === strcasecmp($parentName, 'Subcode'));
+
+                if (!$isFaultCode && !$isCodeValue) {
+                    continue;
+                }
+
+                $rawCode = trim((string) $child->textContent);
+                if ('' === $rawCode) {
+                    continue;
+                }
+
+                $unprefixed = $stripPrefix($rawCode);
+                if (1 === preg_match('/^(Client|Sender|FailedAuthentication|Validation|Invalid)(\b|\.)/i', $unprefixed)) {
+                    return true;
+                }
             }
         }
 

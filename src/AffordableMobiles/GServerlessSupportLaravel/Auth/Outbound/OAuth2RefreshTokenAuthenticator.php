@@ -9,6 +9,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
 class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 {
     protected ?string $lastResolvedRefreshToken = null;
+    protected ?string $rotatedRefreshToken      = null;
 
     /**
      * @var array<int,string>
@@ -92,7 +93,8 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 
     protected function fetchToken(array $options = []): array
     {
-        $refreshTokenValue = $this->lastResolvedRefreshToken ?? $this->resolveCurrentRefreshToken();
+        $refreshTokenValue              = $this->lastResolvedRefreshToken ?? $this->resolveCurrentRefreshToken();
+        $this->lastResolvedRefreshToken = null;
 
         $params = array_merge([
             'grant_type'    => 'refresh_token',
@@ -125,12 +127,13 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
         }
 
         // If the token endpoint returned a rotated refresh_token (or $onTokenRefreshed updated the provider),
-        // also warm the cache under the rotated refresh token's key so subsequent calls hit the cache seamlessly.
+        // retain the rotated token and warm the cache under the rotated refresh token's key.
         $rotatedToken = isset($data['refresh_token']) && \is_string($data['refresh_token']) && '' !== $data['refresh_token']
             ? $data['refresh_token']
             : (null !== $onRefreshed ? $this->resolveCurrentRefreshToken() : $refreshTokenValue);
 
         if ('' !== $rotatedToken && $rotatedToken !== $refreshTokenValue) {
+            $this->rotatedRefreshToken      = $rotatedToken;
             $this->lastResolvedRefreshToken = $rotatedToken;
             $rotatedKey                     = $this->appendEffectiveAuthIdentity($this->buildCacheKeyForRefreshToken($rotatedToken), $options);
             $this->lastCacheKey             = $rotatedKey;
@@ -155,15 +158,17 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
     }
 
     /**
-     * Resolve the current refresh token string from static value or callable provider.
+     * Resolve the current refresh token string from static value, rotated token, or callable provider.
      */
     protected function resolveCurrentRefreshToken(): string
     {
         $refreshTokenCallable = $this->resolveCallable($this->refreshToken);
 
-        return null !== $refreshTokenCallable
-            ? (string) ($refreshTokenCallable)()
-            : (string) $this->refreshToken;
+        if (null !== $refreshTokenCallable) {
+            return (string) ($refreshTokenCallable)();
+        }
+
+        return $this->rotatedRefreshToken ?? (string) $this->refreshToken;
     }
 
     /**

@@ -15,7 +15,7 @@ use Lcobucci\JWT\Signer;
 use Lcobucci\JWT\Signer\Key;
 
 if (!interface_exists(Signer::class)) {
-    require_once __DIR__.'/LcobucciStubs.php';
+    require_once __DIR__.'/../../../../../lcobucci_stubs.php';
 }
 
 class IAMSigner implements JwtSignerInterface, Signer

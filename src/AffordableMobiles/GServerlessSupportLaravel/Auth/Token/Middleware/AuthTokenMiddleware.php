@@ -135,6 +135,7 @@ class AuthTokenMiddleware
             if ($canRetry && null !== $authenticator) {
                 return $promise->then(
                     function (ResponseInterface $response) use ($handler, $initialRequest, $request, $options, $authenticator) {
+                        self::unmarkRetryableRequest($request);
                         self::recordSentRequest($response, $request);
 
                         if ($this->shouldRetryAuthResponse($response, $authenticator)) {
@@ -146,6 +147,8 @@ class AuthTokenMiddleware
                         return $response;
                     },
                     function (\Throwable $reason) use ($handler, $initialRequest, $request, $options, $authenticator) {
+                        self::unmarkRetryableRequest($request);
+
                         if ($reason instanceof BadResponseException) {
                             $errResponse = $reason->getResponse();
                             self::recordSentRequest($errResponse, $request);
@@ -295,6 +298,13 @@ class AuthTokenMiddleware
     {
         self::$retryableRequests ??= new \WeakMap();
         self::$retryableRequests[$request] = true;
+    }
+
+    protected static function unmarkRetryableRequest(RequestInterface $request): void
+    {
+        if (null !== self::$retryableRequests) {
+            unset(self::$retryableRequests[$request]);
+        }
     }
 
     protected static function markResponseRetried(ResponseInterface $response): void

@@ -14,6 +14,10 @@ use Illuminate\Support\Facades\Http;
 use Lcobucci\JWT\Signer;
 use Lcobucci\JWT\Signer\Key;
 
+if (!interface_exists(Signer::class)) {
+    require_once __DIR__.'/LcobucciStubs.php';
+}
+
 class IAMSigner implements JwtSignerInterface, Signer
 {
     public const IAM_SIGN_BLOB_URL = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/%s:signBlob';

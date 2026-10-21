@@ -21,6 +21,11 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     protected readonly string $signerFingerprint;
 
     /**
+     * @var null|array<string,mixed>
+     */
+    protected ?array $lastResolvedClaims = null;
+
+    /**
      * @param string                         $tokenUrl             OAuth token endpoint URL
      * @param array|JwtSignerInterface|mixed $signer               Signer instance or configuration array
      * @param array<string,mixed>            $claims               JWT claims (iss, sub, aud, etc.)
@@ -68,6 +73,12 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
 
     protected function getCacheKey(): string
     {
+        $resolvedClaims           = $this->resolveClaims();
+        $this->lastResolvedClaims = $resolvedClaims;
+
+        $cacheClaims = $resolvedClaims;
+        unset($cacheClaims['jti'], $cacheClaims['iat'], $cacheClaims['exp']);
+
         $basicAuthHash = null !== $this->basicAuth
             ? hash('sha256', serialize(TokenCache::normalizeForKey($this->basicAuth)))
             : '';
@@ -76,10 +87,10 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
             'driver'             => 'jwt_bearer',
             'token_url'          => $this->tokenUrl,
             'grant_type'         => $this->grantType,
-            'iss'                => $this->claims['iss'] ?? '',
-            'sub'                => $this->claims['sub'] ?? '',
-            'aud'                => $this->claims['aud'] ?? '',
-            'claims'             => $this->claims,
+            'iss'                => $cacheClaims['iss'] ?? '',
+            'sub'                => $cacheClaims['sub'] ?? '',
+            'aud'                => $cacheClaims['aud'] ?? '',
+            'claims'             => $cacheClaims,
             'scope'              => $this->scope         ?? '',
             'signer_fingerprint' => $this->signerFingerprint,
             'basic_auth_hash'    => $basicAuthHash,
@@ -89,7 +100,10 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
 
     protected function fetchToken(array $options = []): array
     {
-        $assertion = $this->generateJwtAssertion();
+        $resolvedClaims           = $this->lastResolvedClaims ?? $this->resolveClaims();
+        $this->lastResolvedClaims = null;
+
+        $assertion = $this->generateJwtAssertion($resolvedClaims);
 
         $formParams = array_merge([
             'grant_type' => $this->grantType,
@@ -139,9 +153,30 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     }
 
     /**
-     * Build and sign an RFC 7519 / RFC 7523 JWT assertion.
+     * Resolve configured JWT claims (evaluating any callables or placeholders).
+     *
+     * @return array<string,mixed>
      */
-    protected function generateJwtAssertion(): string
+    protected function resolveClaims(): array
+    {
+        $resolvedClaims = [];
+        foreach ($this->claims as $claimKey => $claimVal) {
+            if (\is_string($claimVal) || (\is_callable($claimVal) && !\is_string($claimVal))) {
+                $resolvedClaims[$claimKey] = HeaderValueResolver::resolve($claimVal);
+            } else {
+                $resolvedClaims[$claimKey] = $claimVal;
+            }
+        }
+
+        return $resolvedClaims;
+    }
+
+    /**
+     * Build and sign an RFC 7519 / RFC 7523 JWT assertion.
+     *
+     * @param null|array<string,mixed> $resolvedClaims
+     */
+    protected function generateJwtAssertion(?array $resolvedClaims = null): string
     {
         $header = [
             'alg' => $this->signer->getAlgorithm(),
@@ -153,14 +188,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
             $header['kid'] = $kidBefore;
         }
 
-        $resolvedClaims = [];
-        foreach ($this->claims as $claimKey => $claimVal) {
-            if (\is_string($claimVal) || (\is_callable($claimVal) && !\is_string($claimVal))) {
-                $resolvedClaims[$claimKey] = HeaderValueResolver::resolve($claimVal);
-            } else {
-                $resolvedClaims[$claimKey] = $claimVal;
-            }
-        }
+        $resolvedClaims ??= $this->resolveClaims();
 
         $now           = time();
         $defaultClaims = [

@@ -83,23 +83,19 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             $request = $request->withBody(Utils::streamFor($body));
         }
 
-        // Never authenticate an STS RequestSecurityToken request itself
-        if (str_contains($body, 'RequestSecurityToken')) {
+        // Never authenticate an STS RequestSecurityToken request or non-SOAP request (e.g. GET ?wsdl)
+        if ('' === $body || str_contains($body, 'RequestSecurityToken') || !str_contains($body, 'Envelope')) {
             return $request;
         }
 
-        $tokenXml = $this->getSecurityToken($options, $request);
+        $tokenXml   = $this->getSecurityToken($options, $request);
+        $updatedXml = $this->injectSecurityHeaderIntoSoapEnvelope($body, $tokenXml);
+        $stream     = Utils::streamFor($updatedXml);
 
-        if ('' !== $body && str_contains($body, 'Envelope')) {
-            $updatedXml = $this->injectSecurityHeaderIntoSoapEnvelope($body, $tokenXml);
-            $stream     = Utils::streamFor($updatedXml);
-            $request    = $request
-                ->withBody($stream)
-                ->withHeader('Content-Length', (string) $stream->getSize())
-            ;
-        }
-
-        return $request;
+        return $request
+            ->withBody($stream)
+            ->withHeader('Content-Length', (string) $stream->getSize())
+        ;
     }
 
     /**
@@ -149,12 +145,13 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             : null;
 
         $certIdentity = array_filter([
-            'cert'             => $this->cert,
-            'key'              => $this->key,
-            'runtime_cert'     => $runtimeCert,
-            'runtime_key'      => $runtimeKey,
-            'runtime_blob'     => $runtimeBlob,
-            'runtime_key_blob' => $runtimeKeyBlob,
+            'cert'               => $this->cert,
+            'key'                => $this->key,
+            'cert_password_hash' => null !== $this->certPassword && '' !== $this->certPassword ? hash('sha256', $this->certPassword) : null,
+            'runtime_cert'       => $runtimeCert,
+            'runtime_key'        => $runtimeKey,
+            'runtime_blob'       => $runtimeBlob,
+            'runtime_key_blob'   => $runtimeKeyBlob,
         ], static fn (mixed $v): bool => null !== $v && '' !== $v);
 
         return TokenCache::key([

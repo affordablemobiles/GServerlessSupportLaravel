@@ -173,28 +173,6 @@ class OAuth1TokenAuthenticator implements RequestAuthenticatorInterface
     }
 
     /**
-     * Build normalized parameter string per RFC 5849 §3.4.1.3.2.
-     *
-     * @param array<string,mixed> $params
-     */
-    protected function buildNormalizedParameterString(array $params): string
-    {
-        $encodedPairs = [];
-
-        foreach ($params as $key => $value) {
-            if (\is_array($value)) {
-                foreach ($value as $subValue) {
-                    $encodedPairs[] = [rawurlencode((string) $key), rawurlencode((string) $subValue)];
-                }
-            } else {
-                $encodedPairs[] = [rawurlencode((string) $key), rawurlencode((string) $value)];
-            }
-        }
-
-        return $this->sortAndFormatEncodedPairs($encodedPairs);
-    }
-
-    /**
      * Calculate HMAC signature.
      */
     protected function calculateSignature(string $baseString, string $key): string

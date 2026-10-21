@@ -77,7 +77,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
         $this->lastResolvedClaims = $resolvedClaims;
 
         $cacheClaims = $resolvedClaims;
-        unset($cacheClaims['jti'], $cacheClaims['iat'], $cacheClaims['exp']);
+        unset($cacheClaims['jti'], $cacheClaims['iat'], $cacheClaims['exp'], $cacheClaims['nbf']);
 
         $basicAuthHash = null !== $this->basicAuth
             ? hash('sha256', serialize(TokenCache::normalizeForKey($this->basicAuth)))

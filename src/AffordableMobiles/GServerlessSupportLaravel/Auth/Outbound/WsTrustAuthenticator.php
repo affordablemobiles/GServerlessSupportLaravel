@@ -282,7 +282,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 throw new TokenExchangeException(
                     message: \sprintf("[%s] SOAP %s -> STS Token Exchange Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsOperation, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
-                    previous: $e,
+                    previous: null,
                     tokenEndpoint: $sanitizedStsUrl,
                 );
             }
@@ -319,7 +319,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 throw new TokenExchangeException(
                     message: \sprintf("[%s] POST -> STS Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
-                    previous: $e,
+                    previous: null,
                     tokenEndpoint: $sanitizedStsUrl,
                 );
             }

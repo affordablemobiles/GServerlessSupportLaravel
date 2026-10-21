@@ -163,10 +163,26 @@ class TokenCache
         if ($cache instanceof Repository && method_exists($cache, 'getStore')) {
             $driver = $cache->getStore();
             if ($driver instanceof LockProvider) {
+                $lock     = null;
+                $acquired = false;
+
                 try {
-                    return $driver->lock('lock_'.$lockKey, 15)->block(10, $callback);
+                    $lock     = $driver->lock('lock_'.$lockKey, 15);
+                    $acquired = (bool) $lock->block(10);
                 } catch (\Throwable) {
-                    // Fall through to flock
+                    $acquired = false;
+                }
+
+                if ($acquired && null !== $lock) {
+                    try {
+                        return $callback();
+                    } finally {
+                        try {
+                            $lock->release();
+                        } catch (\Throwable) {
+                            // Ignore release failure
+                        }
+                    }
                 }
             }
         }

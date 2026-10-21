@@ -12,6 +12,7 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 {
     protected ?string $lastResolvedRefreshToken = null;
     protected ?string $rotatedRefreshToken      = null;
+    protected ?string $rotatedFromProviderToken = null;
 
     /**
      * @var array<int,string>
@@ -144,6 +145,9 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 
     protected function fetchToken(array $options = []): array
     {
+        $refreshTokenCallable = $this->resolveCallable($this->refreshToken);
+        $rawProviderToken     = null !== $refreshTokenCallable ? (string) ($refreshTokenCallable)() : (string) $this->refreshToken;
+
         $refreshTokenValue              = $this->lastResolvedRefreshToken ?? $this->resolveCurrentRefreshToken();
         $this->lastResolvedRefreshToken = null;
 
@@ -184,6 +188,7 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
             : (null !== $onRefreshed ? $this->resolveCurrentRefreshToken() : $refreshTokenValue);
 
         if ('' !== $rotatedToken && $rotatedToken !== $refreshTokenValue) {
+            $this->rotatedFromProviderToken = $rawProviderToken;
             $this->rotatedRefreshToken      = $rotatedToken;
             $this->lastResolvedRefreshToken = $rotatedToken;
             $rotatedKey                     = $this->appendEffectiveAuthIdentity($this->buildCacheKeyForRefreshToken($rotatedToken), $options);
@@ -216,7 +221,20 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
         $refreshTokenCallable = $this->resolveCallable($this->refreshToken);
 
         if (null !== $refreshTokenCallable) {
-            return (string) ($refreshTokenCallable)();
+            $providerValue = (string) ($refreshTokenCallable)();
+
+            // If the provider still returns the stale pre-rotation token, use the retained rotated token;
+            // if the provider returns a genuinely updated token, adopt the provider's new value.
+            if (null !== $this->rotatedRefreshToken) {
+                if ($providerValue === $this->rotatedFromProviderToken) {
+                    return $this->rotatedRefreshToken;
+                }
+
+                $this->rotatedRefreshToken      = null;
+                $this->rotatedFromProviderToken = null;
+            }
+
+            return $providerValue;
         }
 
         return $this->rotatedRefreshToken ?? (string) $this->refreshToken;

@@ -19,6 +19,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\C
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\UriResolver;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -51,6 +52,21 @@ class AuthTokenMiddleware
      * @var null|\WeakMap<ResponseInterface,bool>
      */
     private static ?\WeakMap $retriedResponses = null;
+
+    /**
+     * Binds explicit outbound_auth scope tokens/objects to their initial request origin (scheme://host:port)
+     * so cross-origin redirects never re-inject explicit credentials.
+     *
+     * @var null|\WeakMap<object,array{origin: string, headers: array<int,string>}>
+     */
+    private static ?\WeakMap $boundAuthOrigins = null;
+
+    /**
+     * Tracks cross-origin redirect target origins seen on 3xx responses.
+     *
+     * @var array<string,array<int,string>>
+     */
+    private static array $pendingCrossOriginRedirectHeaders = [];
 
     /**
      * @var null|callable
@@ -94,6 +110,13 @@ class AuthTokenMiddleware
             }
             $options['_gserverless_auth_applied'] = true;
 
+            $currentOrigin = self::resolveOrigin($request->getUri());
+
+            // Check if this request is a cross-origin redirect and strip any explicit outbound_auth / leaked auth headers
+            if ($this->isCrossOriginRedirect($request, $options, $currentOrigin)) {
+                $request = $this->stripCrossOriginAuth($request, $options, $currentOrigin);
+            }
+
             // Ensure non-seekable request bodies are converted into seekable streams so they can be replayed on 401 retry
             if (!$request->getBody()->isSeekable()) {
                 $buffered = (string) $request->getBody();
@@ -101,6 +124,7 @@ class AuthTokenMiddleware
             }
 
             $initialRequest = $request;
+            $headersBefore  = array_keys( array_change_key_case($request->getHeaders(), CASE_LOWER));
 
             try {
                 $authenticator = $this->resolveAuthenticator($request, $options);
@@ -118,6 +142,10 @@ class AuthTokenMiddleware
                 throw $e;
             }
 
+            $headersAfter    = array_keys(array_change_key_case($request->getHeaders(), CASE_LOWER));
+            $injectedHeaders = array_values(array_diff($headersAfter, $headersBefore));
+            $this->recordInitialAuthOrigin($options, $currentOrigin, $injectedHeaders);
+
             // Handle automatic single re-auth retry on 401 Unauthorized for cached OAuth2 / WS-Trust tokens
             $canRetry = empty($options['_auth_retried']) && (
                 $authenticator instanceof AbstractOAuth2Authenticator
@@ -134,9 +162,10 @@ class AuthTokenMiddleware
 
             if ($canRetry && null !== $authenticator) {
                 return $promise->then(
-                    function (ResponseInterface $response) use ($handler, $initialRequest, $request, $options, $authenticator) {
+                    function (ResponseInterface $response) use ($handler, $initialRequest, $request, $options, $authenticator, $currentOrigin, $injectedHeaders) {
                         self::unmarkRetryableRequest($request);
                         self::recordSentRequest($response, $request);
+                        $this->inspectRedirectResponse($request, $response, $currentOrigin, $injectedHeaders);
 
                         if ($this->shouldRetryAuthResponse($response, $authenticator)) {
                             self::markResponseRetried($response);
@@ -166,8 +195,9 @@ class AuthTokenMiddleware
             }
 
             return $promise->then(
-                static function (ResponseInterface $response) use ($request): ResponseInterface {
+                function (ResponseInterface $response) use ($request, $currentOrigin, $injectedHeaders): ResponseInterface {
                     self::recordSentRequest($response, $request);
+                    $this->inspectRedirectResponse($request, $response, $currentOrigin, $injectedHeaders);
 
                     return $response;
                 }
@@ -314,6 +344,18 @@ class AuthTokenMiddleware
     }
 
     /**
+     * Normalize a URI into its RFC 6454 origin (scheme://host:port).
+     */
+    protected static function resolveOrigin(UriInterface $uri): string
+    {
+        $scheme = strtolower($uri->getScheme() ?: 'https');
+        $host   = strtolower($uri->getHost());
+        $port   = $uri->getPort() ?? ('http' === $scheme ? 80 : 443);
+
+        return \sprintf('%s://%s:%d', $scheme, $host, $port);
+    }
+
+    /**
      * Dereference 'config:...' string pointers before inspecting transport/auth arrays.
      */
     protected static function dereferenceConfigPointer(mixed $value): mixed
@@ -330,6 +372,132 @@ class AuthTokenMiddleware
         }
 
         return $value;
+    }
+
+    /**
+     * Does the URL belong to Google Cloud Functions (GCF)?
+     */
+    protected static function isCloudFunction(UriInterface $request_uri): bool
+    {
+        return str_ends_with($request_uri->getHost(), '.cloudfunctions.net');
+    }
+
+    /**
+     * Record the initial request origin and injected header names for explicit outbound_auth.
+     *
+     * @param array<string,mixed> $options
+     * @param array<int,string>   $injectedHeaders
+     */
+    protected function recordInitialAuthOrigin(array $options, string $origin, array $injectedHeaders): void
+    {
+        $scopeToken = $options['_outbound_auth_scope_token'] ?? null;
+        if (!\is_object($scopeToken) && isset($options['outbound_auth']) && \is_object($options['outbound_auth'])) {
+            $scopeToken = $options['outbound_auth'];
+        }
+
+        if (\is_object($scopeToken)) {
+            self::$boundAuthOrigins ??= new \WeakMap();
+            if (!isset(self::$boundAuthOrigins[$scopeToken])) {
+                self::$boundAuthOrigins[$scopeToken] = [
+                    'origin'  => $origin,
+                    'headers' => $injectedHeaders,
+                ];
+            }
+        }
+    }
+
+    /**
+     * Inspect 3xx redirect responses and record cross-origin target origins so RedirectMiddleware hops strip explicit auth.
+     *
+     * @param array<int,string> $injectedHeaders
+     */
+    protected function inspectRedirectResponse(
+        RequestInterface $request,
+        ResponseInterface $response,
+        string $currentOrigin,
+        array $injectedHeaders,
+    ): void {
+        $status = $response->getStatusCode();
+        if ($status < 300 || $status >= 400 || !$response->hasHeader('Location')) {
+            return;
+        }
+
+        try {
+            $locationUri  = Utils::uriFor($response->getHeaderLine('Location'));
+            $resolvedUri  = UriResolver::resolve($request->getUri(), $locationUri);
+            $targetOrigin = self::resolveOrigin($resolvedUri);
+
+            if ($targetOrigin !== $currentOrigin) {
+                self::$pendingCrossOriginRedirectHeaders[$targetOrigin] = array_values(array_unique(array_merge(
+                    self::$pendingCrossOriginRedirectHeaders[$targetOrigin] ?? [],
+                    $injectedHeaders,
+                    ['authorization', 'x-api-key', 'x-wsse', 'x-signature']
+                )));
+            }
+        } catch (\Throwable) {
+            // Ignore malformed Location header
+        }
+    }
+
+    /**
+     * Determine whether the current request is a cross-origin redirect hop from an earlier authenticated request.
+     *
+     * @param array<string,mixed> $options
+     */
+    protected function isCrossOriginRedirect(RequestInterface $request, array $options, string $currentOrigin): bool
+    {
+        if (isset(self::$pendingCrossOriginRedirectHeaders[$currentOrigin])) {
+            return true;
+        }
+
+        $scopeToken = $options['_outbound_auth_scope_token'] ?? null;
+        if (\is_object($scopeToken) && null !== self::$boundAuthOrigins && isset(self::$boundAuthOrigins[$scopeToken])) {
+            return self::$boundAuthOrigins[$scopeToken]['origin'] !== $currentOrigin;
+        }
+
+        return false;
+    }
+
+    /**
+     * Strip explicit authentication options, mTLS credentials, and injected auth headers on cross-origin redirects.
+     *
+     * @param array<string,mixed> $options
+     */
+    protected function stripCrossOriginAuth(RequestInterface $request, array &$options, string $currentOrigin): RequestInterface
+    {
+        $headersToStrip = self::$pendingCrossOriginRedirectHeaders[$currentOrigin] ?? [
+            'authorization',
+            'x-api-key',
+            'x-wsse',
+            'x-signature',
+        ];
+        unset(self::$pendingCrossOriginRedirectHeaders[$currentOrigin]);
+
+        $scopeToken = $options['_outbound_auth_scope_token'] ?? null;
+        if (\is_object($scopeToken) && null !== self::$boundAuthOrigins && isset(self::$boundAuthOrigins[$scopeToken])) {
+            $headersToStrip = array_values(array_unique(array_merge(
+                $headersToStrip,
+                self::$boundAuthOrigins[$scopeToken]['headers']
+            )));
+        }
+
+        foreach ($headersToStrip as $headerName) {
+            if ($request->hasHeader($headerName)) {
+                $request = $request->withoutHeader($headerName);
+            }
+        }
+
+        unset($options['outbound_auth'], $options['auth'], $options['cert'], $options['ssl_key']);
+        if (isset($options['curl']) && \is_array($options['curl'])) {
+            if (\defined('CURLOPT_SSLCERT_BLOB')) {
+                unset($options['curl'][CURLOPT_SSLCERT_BLOB]);
+            }
+            if (\defined('CURLOPT_SSLKEY_BLOB')) {
+                unset($options['curl'][CURLOPT_SSLKEY_BLOB]);
+            }
+        }
+
+        return $request;
     }
 
     protected function shouldRetryAuthResponse(ResponseInterface $response, RequestAuthenticatorInterface $authenticator): bool
@@ -612,13 +780,5 @@ class AuthTokenMiddleware
     protected function fetchOAuth2Token(UriInterface $request_uri): string
     {
         return OAuth2::fetchToken();
-    }
-
-    /**
-     * Does the URL belong to Google Cloud Functions (GCF)?
-     */
-    protected static function isCloudFunction(UriInterface $request_uri): bool
-    {
-        return str_ends_with($request_uri->getHost(), '.cloudfunctions.net');
     }
 }

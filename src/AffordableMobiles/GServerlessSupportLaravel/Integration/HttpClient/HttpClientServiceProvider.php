@@ -17,6 +17,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\ServiceProvider;
@@ -80,6 +81,10 @@ class HttpClientServiceProvider extends ServiceProvider
                                 return false;
                             }
 
+                            if ($e instanceof RequestException && OutboundHttpTelemetryListener::wasReported($e)) {
+                                return true;
+                            }
+
                             $prev = $e->getPrevious();
                             if (null === $prev) {
                                 return false;
@@ -107,7 +112,10 @@ class HttpClientServiceProvider extends ServiceProvider
         // 5. Register withOutboundAuth macro on PendingRequest and Http facade
         PendingRequest::macro('withOutboundAuth', function (mixed $auth) {
             // @var PendingRequest $this
-            return $this->withOptions(['outbound_auth' => $auth]);
+            return $this->withOptions([
+                'outbound_auth'              => $auth,
+                '_outbound_auth_scope_token' => new \stdClass(),
+            ]);
         });
 
         // 6. Register withClientCert macro for mTLS on PendingRequest and Http facade

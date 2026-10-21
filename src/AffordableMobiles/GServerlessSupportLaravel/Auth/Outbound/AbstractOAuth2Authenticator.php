@@ -273,7 +273,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 throw new TokenExchangeException(
                     message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
-                    previous: $e,
+                    previous: null,
                     tokenEndpoint: $sanitizedTokenUrl,
                 );
             }
@@ -297,7 +297,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 throw new TokenExchangeException(
                     message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
-                    previous: $e,
+                    previous: null,
                     tokenEndpoint: $sanitizedTokenUrl,
                 );
             }

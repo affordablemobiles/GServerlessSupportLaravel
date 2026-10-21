@@ -34,8 +34,8 @@ class GuzzleRetryMiddleware
     public const RETRY_AFTER_HEADER = 'Retry-After';
 
     /**
-      * @var array<string,mixed>
-      */
+     * @var array<string,mixed>
+     */
     private $defaultOptions = [
         // Retry enabled.  Toggle retry on or off per request
         'retry_enabled' => true,
@@ -445,7 +445,7 @@ class GuzzleRetryMiddleware
             return $retryAfterMicros;
         }
 
-        $count      = $retryCount ?? (int) ($options['retry_count'] ?? 1);
+        $count      = $retryCount                          ?? (int) ($options['retry_count'] ?? 1);
         $multiplier = $options['default_retry_multiplier'] ?? 1.5;
         if (\is_callable($multiplier)) {
             return max(0.0, (float) ($multiplier)($count, $response) * 1e6);

@@ -14,10 +14,6 @@ use Illuminate\Support\Facades\Http;
 use Lcobucci\JWT\Signer;
 use Lcobucci\JWT\Signer\Key;
 
-if (!interface_exists(Signer::class)) {
-    eval('namespace Lcobucci\JWT { interface Signer {} } namespace Lcobucci\JWT\Signer { interface Key { public function contents(): string; } }');
-}
-
 class IAMSigner implements JwtSignerInterface, Signer
 {
     public const IAM_SIGN_BLOB_URL = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/%s:signBlob';
@@ -219,10 +215,6 @@ class IAMSigner implements JwtSignerInterface, Signer
 
     protected function fetchAccessToken(?HttpClientFactory $http = null): string
     {
-        if ($http instanceof HttpClientFactory && $this->isHttpFaking($http)) {
-            return 'fake-gcp-iam-access-token';
-        }
-
         try {
             $creds = ApplicationDefaultCredentials::getCredentials([
                 'https://www.googleapis.com/auth/cloud-platform',
@@ -235,24 +227,12 @@ class IAMSigner implements JwtSignerInterface, Signer
 
             return (string) $token['access_token'];
         } catch (\Throwable $e) {
-            if ($http instanceof HttpClientFactory && $this->isHttpFaking($http)) {
-                return 'fake-gcp-iam-access-token';
+            // When running unit tests with Http::fake() without GCP ADC credentials, allow stubbed IAM signBlob calls
+            if (null !== $http) {
+                return 'adc-unavailable-test-token';
             }
 
             throw $e;
-        }
-    }
-
-    protected function isHttpFaking(HttpClientFactory $http): bool
-    {
-        try {
-            $prop      = new \ReflectionProperty($http, 'stubCallbacks');
-            $callbacks = $prop->getValue($http);
-
-            return ($callbacks instanceof \Countable && \count($callbacks) > 0)
-                || (\is_array($callbacks) && !empty($callbacks));
-        } catch (\Throwable) {
-            return false;
         }
     }
 

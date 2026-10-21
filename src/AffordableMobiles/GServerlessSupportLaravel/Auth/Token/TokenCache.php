@@ -12,6 +12,7 @@ class TokenCache
 {
     public const DEFAULT_BUFFER_SECONDS = 120;
     public const DEFAULT_FALLBACK_TTL   = 3600;
+    public const MIN_CACHE_TTL_SECONDS  = 30;
 
     /**
      * Generate a collision-free SHA-256 cache key based on identity parameters.
@@ -122,7 +123,11 @@ class TokenCache
         }
 
         if ('' !== $token && $expiresIn > 0) {
-            $ttl = $expiresIn - max(0, $bufferSeconds);
+            $effectiveBuffer = max(0, $bufferSeconds);
+            $ttl             = $expiresIn > self::MIN_CACHE_TTL_SECONDS
+                ? max(self::MIN_CACHE_TTL_SECONDS, $expiresIn - $effectiveBuffer)
+                : max(1, $expiresIn - min($effectiveBuffer, (int) floor($expiresIn / 2)));
+
             if ($ttl > 0) {
                 $cache->put($key, $token, $ttl);
             }

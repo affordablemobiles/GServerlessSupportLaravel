@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Tests\Unit\Auth\Outbound;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\InvalidClientCredentialsException;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\TokenExchangeException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\OAuth2ClientCredentialsAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\OAuth2JwtBearerAuthenticator;
@@ -141,7 +142,7 @@ final class OAuth2HttpFakeTest extends TestCase
         $authenticator->authenticate($request);
     }
 
-    public function testJwtBearerWithEmptyOpenSslPrivateKeySucceedsUnderHttpFake(): void
+    public function testJwtBearerWithOpenSslPrivateKeySignsAssertionAndThrowsOnEmptyKey(): void
     {
         Http::fake([
             'https://auth.example.com/oauth/token' => Http::response([
@@ -150,11 +151,19 @@ final class OAuth2HttpFakeTest extends TestCase
             ], 200),
         ]);
 
+        $keyResource = openssl_pkey_new([
+            'private_key_bits' => 2048,
+            'private_key_type' => OPENSSL_KEYTYPE_RSA,
+        ]);
+        self::assertNotFalse($keyResource);
+        $pem = '';
+        openssl_pkey_export($keyResource, $pem);
+
         $authenticator = new OAuth2JwtBearerAuthenticator(
             tokenUrl: 'https://auth.example.com/oauth/token',
             signer: [
                 'driver'      => 'openssl',
-                'private_key' => '', // Empty in CI when .env has no secret key
+                'private_key' => $pem,
             ],
             claims: [
                 'iss' => 'test-issuer',
@@ -167,6 +176,20 @@ final class OAuth2HttpFakeTest extends TestCase
         $authenticated = $authenticator->authenticate($request);
 
         self::assertSame('Bearer jwt_faked_token_999', $authenticated->getHeaderLine('Authorization'));
+
+        $emptyKeyAuthenticator = new OAuth2JwtBearerAuthenticator(
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            signer: [
+                'driver'      => 'openssl',
+                'private_key' => '',
+            ],
+            claims: [
+                'iss' => 'test-issuer',
+            ],
+        );
+
+        $this->expectException(SigningException::class);
+        $emptyKeyAuthenticator->authenticate(new Request('GET', 'https://api.example.com/resource'));
     }
 
     public function testIamSignerRoutesThroughHttpClientAndSupportsHttpFake(): void
@@ -256,10 +279,15 @@ final class OAuth2HttpFakeTest extends TestCase
         $provider = new HttpClientServiceProvider($this->app);
         $provider->boot($this->events);
 
-        $tokenAttempt    = 0;
-        $resourceAttempt = 0;
+        $tokenAttempt          = 0;
+        $resourceAttempt       = 0;
+        $leakedInternalHeaders = [];
 
-        Http::fake(static function (LaravelRequest $request) use (&$tokenAttempt, &$resourceAttempt) {
+        Http::fake(static function (LaravelRequest $request) use (&$tokenAttempt, &$resourceAttempt, &$leakedInternalHeaders) {
+            if ($request->hasHeader('X-GServerless-Retryable-Auth')) {
+                $leakedInternalHeaders[] = $request->url();
+            }
+
             if (str_contains($request->url(), 'oauth/token')) {
                 ++$tokenAttempt;
 
@@ -287,12 +315,13 @@ final class OAuth2HttpFakeTest extends TestCase
             clientSecret: 'secret-1',
         );
 
-        // 1. 401 on attempt 1 -> 200 on retry produces ZERO telemetry reports
+        // 1. 401 on attempt 1 -> 200 on retry produces ZERO telemetry reports and leaks no internal headers
         $response = Http::withOutboundAuth($auth)->get('https://api.example.com/resource');
 
         self::assertSame(200, $response->status());
         self::assertSame(2, $tokenAttempt);
         self::assertSame(2, $resourceAttempt);
+        self::assertCount(0, $leakedInternalHeaders);
 
         $upstream401s = array_values(array_filter(
             $reportedExceptions,

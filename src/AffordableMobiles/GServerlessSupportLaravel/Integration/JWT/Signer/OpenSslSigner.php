@@ -6,9 +6,6 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
-use Illuminate\Http\Client\Factory as HttpClientFactory;
-use Illuminate\Support\Facades\Facade;
-use Illuminate\Support\Facades\Http;
 
 class OpenSslSigner implements JwtSignerInterface
 {
@@ -40,10 +37,6 @@ class OpenSslSigner implements JwtSignerInterface
         $normalizedKey = CertificateMaterializer::normalize($this->privateKey);
 
         if ('' === $normalizedKey) {
-            if (self::isHttpFaking()) {
-                return 'fake-openssl-signature';
-            }
-
             throw new SigningException('Failed to load OpenSSL private key: key content is empty');
         }
 
@@ -65,27 +58,5 @@ class OpenSslSigner implements JwtSignerInterface
         }
 
         return $signature;
-    }
-
-    protected static function isHttpFaking(): bool
-    {
-        try {
-            if (!class_exists(Http::class) || null === Facade::getFacadeApplication()) {
-                return false;
-            }
-
-            $http = Http::getFacadeRoot();
-            if (!$http instanceof HttpClientFactory) {
-                return false;
-            }
-
-            $prop      = new \ReflectionProperty($http, 'stubCallbacks');
-            $callbacks = $prop->getValue($http);
-
-            return ($callbacks instanceof \Countable && \count($callbacks) > 0)
-                || (\is_array($callbacks) && !empty($callbacks));
-        } catch (\Throwable) {
-            return false;
-        }
     }
 }

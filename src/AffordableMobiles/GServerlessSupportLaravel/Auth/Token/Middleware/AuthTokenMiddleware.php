@@ -31,8 +31,6 @@ use Psr\Http\Message\UriInterface;
  */
 class AuthTokenMiddleware
 {
-    public const RETRYABLE_AUTH_HEADER = 'X-GServerless-Retryable-Auth';
-
     /**
      * Maps PSR-7 ResponseInterface instances to the final mutated PSR-7 RequestInterface.
      *
@@ -127,15 +125,12 @@ class AuthTokenMiddleware
                 || ($authenticator instanceof ChainAuthenticator && $authenticator->hasOAuth2Authenticator())
             );
 
-            $wireRequest = $request;
             if ($canRetry) {
-                $wireRequest = $request->withHeader(self::RETRYABLE_AUTH_HEADER, '1');
-                self::markRetryableRequest($wireRequest);
                 self::markRetryableRequest($request);
             }
 
             /** @var PromiseInterface $promise */
-            $promise = $handler($wireRequest, $options);
+            $promise = $handler($request, $options);
 
             if ($canRetry && null !== $authenticator) {
                 return $promise->then(
@@ -195,7 +190,7 @@ class AuthTokenMiddleware
     public static function recordSentRequest(ResponseInterface $response, RequestInterface $request): void
     {
         self::$sentRequests ??= new \WeakMap();
-        self::$sentRequests[$response] = $request->withoutHeader(self::RETRYABLE_AUTH_HEADER);
+        self::$sentRequests[$response] = $request;
     }
 
     /**
@@ -215,14 +210,8 @@ class AuthTokenMiddleware
             return true;
         }
 
-        if (null !== $request) {
-            if ($request->hasHeader(self::RETRYABLE_AUTH_HEADER)) {
-                return true;
-            }
-
-            if (null !== self::$retryableRequests && isset(self::$retryableRequests[$request])) {
-                return true;
-            }
+        if (null !== $request && null !== self::$retryableRequests && isset(self::$retryableRequests[$request])) {
+            return true;
         }
 
         return false;
@@ -508,10 +497,8 @@ class AuthTokenMiddleware
         array $options,
         AbstractOAuth2Authenticator|ChainAuthenticator|WsTrustAuthenticator $authenticator,
     ): PromiseInterface {
-        $cleanRequest = $request->withoutHeader(self::RETRYABLE_AUTH_HEADER);
-
         if ($authenticator instanceof WsTrustAuthenticator || $authenticator instanceof ChainAuthenticator) {
-            $authenticator->invalidateToken($cleanRequest);
+            $authenticator->invalidateToken($request);
         } else {
             $authenticator->invalidateToken();
         }
@@ -519,12 +506,12 @@ class AuthTokenMiddleware
         $retryOptions                  = $options;
         $retryOptions['_auth_retried'] = true;
 
-        if ($cleanRequest->getBody()->isSeekable()) {
-            $cleanRequest->getBody()->rewind();
+        if ($request->getBody()->isSeekable()) {
+            $request->getBody()->rewind();
         }
 
         try {
-            $freshRequest = $authenticator->authenticate($cleanRequest, $retryOptions);
+            $freshRequest = $authenticator->authenticate($request, $retryOptions);
             $freshRequest = $this->synchronizeRequestBody($freshRequest);
         } catch (OutboundAuthenticationException $e) {
             if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {

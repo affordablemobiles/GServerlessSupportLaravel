@@ -484,8 +484,6 @@ If an encrypted or plain PEM private key must be loaded from Secret Manager or e
 ],
 ```
 
-> 💡 **Unit Testing Note (`Http::fake()`)**: When `Http::fake()` is active in CI/unit tests and `private_key` is empty (`''`), `OpenSslSigner` automatically returns a stubbed signature so token exchange requests can be faked without test PEM fixtures.
-
 ---
 
 ## Token Caching & Lifecycle
@@ -525,7 +523,6 @@ Authentication failures throw strongly typed exceptions under `AffordableMobiles
  └── OutboundAuthenticationException
       ├── ConfigurationException              // Missing or invalid driver credentials
       ├── SigningException                    // IAM signBlob / KMS sign / OpenSSL failure
-      ├── TokenExchangeException              // Provider token endpoint returned 4xx/5xx or invalid payload
-      │    └── InvalidClientCredentialsException // Specifically 400 invalid_client / 401 on token endpoint
-      └── TargetUnauthorizedException         // Target resource returned 401/403 even after auth injection
+      └── TokenExchangeException              // Provider token endpoint returned 4xx/5xx or invalid payload
+           └── InvalidClientCredentialsException // Specifically 400 invalid_client / 401 on token endpoint
 ```

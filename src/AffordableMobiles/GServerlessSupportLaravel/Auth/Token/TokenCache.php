@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Token;
 
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
 use Psr\SimpleCache\CacheInterface;
@@ -34,7 +36,7 @@ class TokenCache
         if ($depth >= 6) {
             return \is_scalar($value) || null === $value
                 ? $value
-                : (\is_object($value) ? $value::class : \gettype($value));
+                : (\is_object($value) ? '__object:'.$value::class.':'.spl_object_id($value) : \gettype($value));
         }
 
         if (\is_array($value)) {
@@ -67,16 +69,24 @@ class TokenCache
         }
 
         if (\is_object($value)) {
+            if (method_exists($value, 'getCacheIdentity')) {
+                return [
+                    '__class'    => $value::class,
+                    '__identity' => self::normalizeForKey($value->getCacheIdentity(), $depth + 1),
+                ];
+            }
+
             try {
                 $ref   = new \ReflectionObject($value);
                 $props = [];
                 foreach ($ref->getProperties() as $prop) {
-                    $propVal = $prop->getValue($value);
-                    if (\is_scalar($propVal) || null === $propVal || \is_array($propVal)) {
-                        $props[$prop->getName()] = self::normalizeForKey($propVal, $depth + 1);
-                    }
+                    $props[$prop->getName()] = self::normalizeForKey($prop->getValue($value), $depth + 1);
                 }
                 ksort($props);
+
+                if ([] === $props) {
+                    return '__object:'.$value::class.':'.spl_object_id($value);
+                }
 
                 return [
                     '__class' => $value::class,
@@ -88,14 +98,14 @@ class TokenCache
         }
 
         if (\is_resource($value)) {
-            return '__resource:'.get_resource_type($value);
+            return '__resource:'.get_resource_type($value).':'.(int) $value;
         }
 
         return $value;
     }
 
     /**
-     * Retrieve an item from the instance-scoped cache, or execute the given Closure and store the result.
+     * Retrieve an item from the instance-scoped cache, or execute the given Closure under a per-key lock and store the result.
      */
     public static function remember(
         string $key,
@@ -110,25 +120,71 @@ class TokenCache
             return (string) $cached;
         }
 
-        $result = $callback();
+        return self::synchronize($key, static function () use ($cache, $key, $callback, $fallbackTtl, $bufferSeconds): string {
+            $cached = $cache->get($key);
+            if (null !== $cached && '' !== $cached) {
+                return (string) $cached;
+            }
 
-        // Callback can return either ['token' => ..., 'expires_in' => ...] or just string token
-        if (\is_array($result)) {
-            $token     = (string) ($result['token'] ?? $result['access_token'] ?? '');
-            $expiresIn = (int) ($result['expires_in'] ?? $fallbackTtl);
-        } else {
-            $token     = (string) $result;
-            $expiresIn = $fallbackTtl;
-        }
+            $result = $callback();
 
-        if ('' !== $token && $expiresIn > 0) {
-            $ttl = $expiresIn - max(0, $bufferSeconds);
-            if ($ttl > 0) {
-                $cache->put($key, $token, $ttl);
+            // Callback can return either ['token' => ..., 'expires_in' => ...] or just string token
+            if (\is_array($result)) {
+                $token     = (string) ($result['token'] ?? $result['access_token'] ?? '');
+                $expiresIn = (int) ($result['expires_in'] ?? $fallbackTtl);
+            } else {
+                $token     = (string) $result;
+                $expiresIn = $fallbackTtl;
+            }
+
+            if ('' !== $token && $expiresIn > 0) {
+                $ttl = $expiresIn - max(0, $bufferSeconds);
+                if ($ttl > 0) {
+                    $cache->put($key, $token, $ttl);
+                }
+            }
+
+            return $token;
+        });
+    }
+
+    /**
+     * Execute a callback under an exclusive cross-worker lock for the given lock key.
+     *
+     * @template T
+     *
+     * @param callable(): T $callback
+     *
+     * @return T
+     */
+    public static function synchronize(string $lockKey, callable $callback): mixed
+    {
+        $cache = self::store();
+        if ($cache instanceof Repository && method_exists($cache, 'getStore')) {
+            $driver = $cache->getStore();
+            if ($driver instanceof LockProvider) {
+                try {
+                    return $driver->lock('lock_'.$lockKey, 15)->block(10, $callback);
+                } catch (\Throwable) {
+                    // Fall through to flock
+                }
             }
         }
 
-        return $token;
+        $lockFile = self::getLockFilePath($lockKey);
+        $handle   = @fopen($lockFile, 'c');
+        if (false === $handle) {
+            return $callback();
+        }
+
+        try {
+            @flock($handle, LOCK_EX);
+
+            return $callback();
+        } finally {
+            @flock($handle, LOCK_UN);
+            @fclose($handle);
+        }
     }
 
     /**
@@ -149,5 +205,21 @@ class TokenCache
         } catch (\Throwable) {
             return Cache::store();
         }
+    }
+
+    private static function getLockFilePath(string $lockKey): string
+    {
+        try {
+            $baseDir = (string) config('gserverlesssupport.system_cache_path', CertificateMaterializer::DEFAULT_SYSTEM_CACHE_PATH);
+        } catch (\Throwable) {
+            $baseDir = CertificateMaterializer::DEFAULT_SYSTEM_CACHE_PATH;
+        }
+
+        $dir = $baseDir.'/locks';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0o700, true);
+        }
+
+        return $dir.'/lock_'.hash('sha256', $lockKey).'.lock';
     }
 }

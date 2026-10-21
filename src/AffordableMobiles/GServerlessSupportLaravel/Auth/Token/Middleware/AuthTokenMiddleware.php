@@ -615,10 +615,10 @@ class AuthTokenMiddleware
     }
 
     /**
-     * Determine if URI is a Google Cloud Function.
+     * Does the URL belong to Google Cloud Functions (GCF)?
      */
-    private static function isCloudFunction(UriInterface $uri): bool
+    protected static function isCloudFunction(UriInterface $request_uri): bool
     {
-        return str_ends_with($uri->getHost(), '.cloudfunctions.net');
+        return str_ends_with($request_uri->getHost(), '.cloudfunctions.net');
     }
 }

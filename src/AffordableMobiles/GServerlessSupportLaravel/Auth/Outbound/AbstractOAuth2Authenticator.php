@@ -13,6 +13,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\H
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Psr7\Message;
+use GuzzleHttp\Psr7\Request as Psr7Request;
 use Illuminate\Http\Client\Factory as HttpClientFactory;
 use Illuminate\Http\Client\RequestException as LaravelRequestException;
 use Illuminate\Support\Facades\Facade;
@@ -215,19 +216,21 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         }
 
         if (isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl'])) {
-            $clientConfig['curl'] = array_replace($clientConfig['curl'] ?? [], $runtimeOptions['curl']);
+            $clientConfig['curl'] = array_replace($runtimeOptions['curl'], $clientConfig['curl'] ?? []);
         }
 
         if (!empty($clientConfig['proxy']) && \is_string($clientConfig['proxy']) && !str_contains($clientConfig['proxy'], '://')) {
             $clientConfig['proxy'] = 'http://'.$clientConfig['proxy'];
         }
 
+        $tokenPsrRequest = new Psr7Request('POST', $this->tokenUrl);
+
         if (!empty($clientConfig['headers']) && \is_array($clientConfig['headers'])) {
-            $clientConfig['headers'] = HeaderValueResolver::resolveAll($clientConfig['headers']);
+            $clientConfig['headers'] = HeaderValueResolver::resolveAll($clientConfig['headers'], $tokenPsrRequest);
         }
 
         if (!empty($requestOptions['headers']) && \is_array($requestOptions['headers'])) {
-            $requestOptions['headers'] = HeaderValueResolver::resolveAll($requestOptions['headers']);
+            $requestOptions['headers'] = HeaderValueResolver::resolveAll($requestOptions['headers'], $tokenPsrRequest);
         }
 
         $sanitizedTokenUrl = UpstreamHttpException::sanitizeUrl($this->tokenUrl);

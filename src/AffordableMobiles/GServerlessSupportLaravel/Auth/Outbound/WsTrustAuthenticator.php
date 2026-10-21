@@ -10,6 +10,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
+use GuzzleHttp\Psr7\Request as Psr7Request;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Support\Facades\Http;
 use Psr\Http\Message\RequestInterface;
@@ -180,7 +181,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             if (null === $claimVal) {
                 continue;
             }
-            $val = HeaderValueResolver::resolve($claimVal, $request);
+            $rawVal = HeaderValueResolver::resolve($claimVal, $request);
+            $val    = \is_array($rawVal) ? implode(',', $rawVal) : $rawVal;
             if ('' !== $val) {
                 $resolved[(string) $claimKey] = $val;
             }
@@ -219,7 +221,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             $clientOptions['ssl_key'] = $runtimeOptions['ssl_key'];
         }
         if (isset($runtimeOptions['curl']) && \is_array($runtimeOptions['curl'])) {
-            $clientOptions['curl'] = array_replace($clientOptions['curl'] ?? [], $runtimeOptions['curl']);
+            $clientOptions['curl'] = array_replace($runtimeOptions['curl'], $clientOptions['curl'] ?? []);
         }
 
         if (null !== $this->cert && '' !== $this->cert) {
@@ -238,7 +240,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         }
 
         if (!empty($clientOptions['headers']) && \is_array($clientOptions['headers'])) {
-            $clientOptions['headers'] = HeaderValueResolver::resolveAll($clientOptions['headers'], $request);
+            $stsRequest               = $request ?? new Psr7Request('POST', $this->stsUrl);
+            $clientOptions['headers'] = HeaderValueResolver::resolveAll($clientOptions['headers'], $stsRequest);
         }
 
         $clientOptions['_gserverless_auth_applied'] = true;

@@ -6,10 +6,12 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Lis
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamClientException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamServerException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Illuminate\Http\Client\Request;
@@ -98,7 +100,9 @@ class OutboundHttpTelemetryListener
         }
 
         self::markReported($event->exception);
-        report($event->exception);
+        $sanitized = $this->sanitizeConnectionException($event->exception);
+        self::markReported($sanitized);
+        report($sanitized);
     }
 
     /**
@@ -130,6 +134,36 @@ class OutboundHttpTelemetryListener
 
         self::markReported($exception);
         report($exception);
+    }
+
+    /**
+     * Sanitize URL credentials in the connection exception and detach any unsanitized causal chain.
+     */
+    protected function sanitizeConnectionException(ConnectionException $exception): ConnectionException
+    {
+        $sanitizedMessage = UpstreamHttpException::sanitizeTextUrls($exception->getMessage());
+
+        try {
+            $msgProp = new \ReflectionProperty(\Exception::class, 'message');
+            $msgProp->setAccessible(true);
+
+            $prevProp = new \ReflectionProperty(\Exception::class, 'previous');
+            $prevProp->setAccessible(true);
+
+            $curr = $exception;
+            while ($curr instanceof \Throwable) {
+                $msgProp->setValue($curr, UpstreamHttpException::sanitizeTextUrls($curr->getMessage()));
+                $next = $curr->getPrevious();
+                if ($curr === $exception && null !== $next) {
+                    $prevProp->setValue($curr, null);
+                }
+                $curr = $next;
+            }
+
+            return $exception;
+        } catch (\Throwable) {
+            return new ConnectionException($sanitizedMessage, (int) $exception->getCode());
+        }
     }
 
     /**

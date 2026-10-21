@@ -27,11 +27,27 @@ class IAMSigner implements JwtSignerInterface, Signer
     /**
      * @param string      $serviceAccountEmail Service account email to sign with
      * @param null|string $kid                 Optional Key ID for JWT header (if null, auto-discovered from IAM response)
+     * @param mixed       $accessTokenResolver Optional callable or string providing the Google OAuth2 access token (for testing or custom credentials)
      */
     public function __construct(
         protected readonly string $serviceAccountEmail = '',
         protected readonly ?string $kid = null,
+        protected readonly mixed $accessTokenResolver = null,
     ) {}
+
+    /**
+     * Return a deterministic cache identity for TokenCache.
+     *
+     * @return array<string,mixed>
+     */
+    public function getCacheIdentity(): array
+    {
+        return [
+            'driver'          => 'iam',
+            'service_account' => $this->serviceAccountEmail,
+            'kid'             => $this->kid ?? '',
+        ];
+    }
 
     /**
      * JwtSignerInterface: Algorithm identifier.
@@ -144,7 +160,7 @@ class IAMSigner implements JwtSignerInterface, Signer
                 ? Http::getFacadeRoot()
                 : null;
 
-            $accessToken = $this->fetchAccessToken($http instanceof HttpClientFactory ? $http : null);
+            $accessToken = $this->fetchAccessToken();
             $url         = \sprintf(self::IAM_SIGN_BLOB_URL, rawurlencode($serviceAccount));
 
             if ($http instanceof HttpClientFactory) {
@@ -217,27 +233,26 @@ class IAMSigner implements JwtSignerInterface, Signer
         }
     }
 
-    protected function fetchAccessToken(?HttpClientFactory $http = null): string
+    protected function fetchAccessToken(): string
     {
-        try {
-            $creds = ApplicationDefaultCredentials::getCredentials([
-                'https://www.googleapis.com/auth/cloud-platform',
-            ]);
-            $token = $creds->fetchAuthToken();
-
-            if (empty($token['access_token'])) {
-                throw new SigningException('Unable to fetch Google access token for IAM signBlob');
-            }
-
-            return (string) $token['access_token'];
-        } catch (\Throwable $e) {
-            // When running unit tests with Http::fake() without GCP ADC credentials, allow stubbed IAM signBlob calls
-            if (null !== $http) {
-                return 'adc-unavailable-test-token';
-            }
-
-            throw $e;
+        if (\is_callable($this->accessTokenResolver) && !\is_string($this->accessTokenResolver)) {
+            return (string) ($this->accessTokenResolver)();
         }
+
+        if (\is_string($this->accessTokenResolver) && '' !== $this->accessTokenResolver) {
+            return $this->accessTokenResolver;
+        }
+
+        $creds = ApplicationDefaultCredentials::getCredentials([
+            'https://www.googleapis.com/auth/cloud-platform',
+        ]);
+        $token = $creds->fetchAuthToken();
+
+        if (empty($token['access_token'])) {
+            throw new SigningException('Unable to fetch Google access token for IAM signBlob');
+        }
+
+        return (string) $token['access_token'];
     }
 
     protected function getKidCacheKey(): string

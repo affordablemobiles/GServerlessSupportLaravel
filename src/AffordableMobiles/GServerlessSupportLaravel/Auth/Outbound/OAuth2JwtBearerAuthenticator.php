@@ -153,7 +153,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     }
 
     /**
-     * Resolve configured JWT claims (evaluating any callables or placeholders).
+     * Resolve configured JWT claims, preserving native return types for callables and numeric timestamps.
      *
      * @return array<string,mixed>
      */
@@ -161,11 +161,24 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
     {
         $resolvedClaims = [];
         foreach ($this->claims as $claimKey => $claimVal) {
-            if (\is_string($claimVal) || (\is_callable($claimVal) && !\is_string($claimVal))) {
-                $resolvedClaims[$claimKey] = HeaderValueResolver::resolve($claimVal);
+            if (\is_callable($claimVal) && !\is_string($claimVal)) {
+                $resolvedVal = $claimVal();
+                if (\is_string($resolvedVal)) {
+                    $resolvedVal = '{timestamp}' === $resolvedVal ? time() : HeaderValueResolver::resolve($resolvedVal);
+                }
+            } elseif ('{timestamp}' === $claimVal) {
+                $resolvedVal = time();
+            } elseif (\is_string($claimVal)) {
+                $resolvedVal = HeaderValueResolver::resolve($claimVal);
             } else {
-                $resolvedClaims[$claimKey] = $claimVal;
+                $resolvedVal = $claimVal;
             }
+
+            if (\in_array($claimKey, ['iat', 'nbf', 'exp'], true) && \is_string($resolvedVal) && is_numeric($resolvedVal)) {
+                $resolvedVal = (int) $resolvedVal;
+            }
+
+            $resolvedClaims[$claimKey] = $resolvedVal;
         }
 
         return $resolvedClaims;
@@ -270,6 +283,7 @@ class OAuth2JwtBearerAuthenticator extends AbstractOAuth2Authenticator
                 'iam', 'gcp_iam' => new IAMSigner(
                     serviceAccountEmail: (string) ($signer['service_account'] ?? $signer['email'] ?? ''),
                     kid: isset($signer['kid']) ? (string) $signer['kid'] : null,
+                    accessTokenResolver: $signer['access_token_resolver'] ?? $signer['access_token'] ?? null,
                 ),
                 'kms', 'gcp_kms' => new KmsSigner(
                     keyVersionName: (string) ($signer['key_version'] ?? $signer['key'] ?? ''),

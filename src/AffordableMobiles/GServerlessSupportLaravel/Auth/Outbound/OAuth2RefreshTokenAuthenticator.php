@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
+use Psr\Http\Message\RequestInterface;
 
 class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
 {
@@ -55,6 +57,34 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
         );
     }
 
+    public function authenticate(RequestInterface $request, array &$options = []): RequestInterface
+    {
+        $familyLockKey = $this->getFamilyLockKey($options);
+
+        $token = TokenCache::synchronize($familyLockKey, function () use ($options): string {
+            $cacheKey           = $this->resolveEffectiveCacheKey($options);
+            $this->lastCacheKey = $cacheKey;
+
+            return TokenCache::remember(
+                $cacheKey,
+                fn (): array => $this->fetchToken($options),
+                $this->fallbackTtl,
+                $this->bufferSeconds,
+            );
+        });
+
+        $authValue = '' !== $this->tokenType ? $this->tokenType.' '.$token : $token;
+        $request   = $request->withHeader($this->headerName, $authValue);
+
+        foreach ($this->extraResourceHeaders as $name => $value) {
+            if (!$request->hasHeader($name)) {
+                $request = $request->withHeader($name, HeaderValueResolver::resolve($value, $request));
+            }
+        }
+
+        return $request;
+    }
+
     public function invalidateToken(): bool
     {
         $invalidated = parent::invalidateToken();
@@ -75,6 +105,27 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
         $this->lastResolvedRefreshToken = $resolved;
 
         return $this->buildCacheKeyForRefreshToken($resolved);
+    }
+
+    /**
+     * Build a lock key representing the credential family (independent of rotating refresh token value).
+     *
+     * @param array<string,mixed> $runtimeOptions
+     */
+    protected function getFamilyLockKey(array $runtimeOptions = []): string
+    {
+        $baseFamilyKey = TokenCache::key([
+            'driver'             => 'refresh_token_family',
+            'token_url'          => $this->tokenUrl,
+            'client_id'          => $this->clientId,
+            'secret_hash'        => hash('sha256', $this->clientSecret),
+            'auth_method'        => $this->authMethod,
+            'refresh_provider'   => \is_string($this->refreshToken) ? 'static' : $this->refreshToken,
+            'scope'              => $this->scope ?? '',
+            'extra_token_params' => $this->extraTokenParams,
+        ]);
+
+        return $this->appendEffectiveAuthIdentity($baseFamilyKey, $runtimeOptions);
     }
 
     protected function buildCacheKeyForRefreshToken(string $refreshTokenValue): string

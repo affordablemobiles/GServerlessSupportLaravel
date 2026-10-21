@@ -208,6 +208,7 @@ final class OAuth2HttpFakeTest extends TestCase
         // 1. Auto-discovery when kid is omitted
         $signer = new IAMSigner(
             serviceAccountEmail: 'signer@example.iam.gserviceaccount.com',
+            accessTokenResolver: static fn (): string => 'test-adc-access-token',
         );
 
         $authenticator = new OAuth2JwtBearerAuthenticator(
@@ -228,6 +229,7 @@ final class OAuth2HttpFakeTest extends TestCase
         $explicitSigner = new IAMSigner(
             serviceAccountEmail: 'signer@example.iam.gserviceaccount.com',
             kid: 'preconfigured-kid',
+            accessTokenResolver: 'test-adc-access-token',
         );
         self::assertSame('preconfigured-kid', $explicitSigner->getKid());
     }

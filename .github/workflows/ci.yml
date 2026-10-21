@@ -19,10 +19,13 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    env:
+      HAS_APP_SECRETS: ${{ secrets.COMPOSER_AUTH_APP_ID != '' && secrets.COMPOSER_AUTH_APP_PRIVATE_KEY != '' }}
 
     steps:
       - name: Generate GitHub App Token
         id: generate-token
+        if: env.HAS_APP_SECRETS == 'true'
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.COMPOSER_AUTH_APP_ID }}
@@ -40,6 +43,7 @@ jobs:
           tools: composer:v2
 
       - name: Configure Git & Composer Auth
+        if: env.HAS_APP_SECRETS == 'true'
         env:
           GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
         run: |
@@ -65,11 +69,11 @@ jobs:
         run: composer install -o --prefer-dist --no-progress
 
       - name: Run PHP CS Fixer Auto-Formatter
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && env.HAS_APP_SECRETS == 'true'
         run: make fix
 
       - name: Commit Formatted Files
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && env.HAS_APP_SECRETS == 'true'
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "style: automatic php-cs-fixer formatting"

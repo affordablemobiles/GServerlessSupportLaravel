@@ -56,8 +56,8 @@ class SoapClient extends \SoapClient
      */
     protected ?array $clientCert = null;
 
-    protected float|int|null $timeout        = null;
-    protected float|int|null $connectTimeout = null;
+    protected null|float|int $timeout        = null;
+    protected null|float|int $connectTimeout = null;
 
     protected ?PendingRequest $pendingRequest = null;
 
@@ -330,7 +330,7 @@ class SoapClient extends \SoapClient
      */
     public function withClientCert(
         array|string $cert,
-        array|string|null $key = null,
+        null|array|string $key = null,
         ?string $certPassword = null,
         ?string $keyPassword = null,
         bool $inMemory = true,
@@ -574,7 +574,14 @@ class SoapClient extends \SoapClient
                 $request->withOptions(['ssl_key' => $options['ssl_key']]);
             }
 
-            $response = $request->get($wsdlUrl);
+            try {
+                $response = $request->get($wsdlUrl);
+            } catch (\Throwable $e) {
+                throw new \SoapFault(
+                    'WSDL',
+                    \sprintf('Failed to load WSDL from [%s]: %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), UpstreamHttpException::sanitizeTextUrls($e->getMessage()))
+                );
+            }
 
             if (!$response->successful()) {
                 throw new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status()));

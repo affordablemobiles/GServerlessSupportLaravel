@@ -130,11 +130,11 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
             $this->recentCacheKeys[] = $this->lastCacheKey;
         }
 
-        // If the token endpoint or $onTokenRefreshed rotated the refresh token, also warm the cache
-        // under the rotated refresh token's key so subsequent calls hit the cache seamlessly.
+        // If the token endpoint returned a rotated refresh_token (or $onTokenRefreshed updated the provider),
+        // also warm the cache under the rotated refresh token's key so subsequent calls hit the cache seamlessly.
         $rotatedToken = isset($data['refresh_token']) && \is_string($data['refresh_token']) && '' !== $data['refresh_token']
             ? $data['refresh_token']
-            : $this->resolveCurrentRefreshToken();
+            : (null !== $onRefreshed ? $this->resolveCurrentRefreshToken() : $refreshTokenValue);
 
         if ('' !== $rotatedToken && $rotatedToken !== $refreshTokenValue) {
             $this->lastResolvedRefreshToken = $rotatedToken;

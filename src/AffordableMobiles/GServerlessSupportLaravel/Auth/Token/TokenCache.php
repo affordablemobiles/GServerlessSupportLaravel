@@ -29,8 +29,14 @@ class TokenCache
      * Recursively normalize parameters into a deterministic, safely serializable structure
      * (sorting associative arrays and converting Closures/objects into stable fingerprints).
      */
-    public static function normalizeForKey(mixed $value): mixed
+    public static function normalizeForKey(mixed $value, int $depth = 0): mixed
     {
+        if ($depth >= 6) {
+            return \is_scalar($value) || null === $value
+                ? $value
+                : (\is_object($value) ? $value::class : \gettype($value));
+        }
+
         if (\is_array($value)) {
             if (!array_is_list($value)) {
                 ksort($value);
@@ -38,7 +44,7 @@ class TokenCache
 
             $out = [];
             foreach ($value as $k => $v) {
-                $out[$k] = self::normalizeForKey($v);
+                $out[$k] = self::normalizeForKey($v, $depth + 1);
             }
 
             return $out;
@@ -46,12 +52,14 @@ class TokenCache
 
         if ($value instanceof \Closure) {
             try {
-                $ref    = new \ReflectionFunction($value);
-                $static = self::normalizeForKey($ref->getStaticVariables());
+                $ref         = new \ReflectionFunction($value);
+                $static      = self::normalizeForKey($ref->getStaticVariables(), $depth + 1);
+                $closureThis = $ref->getClosureThis();
 
                 return [
                     '__closure' => ($ref->getFileName() ?: 'runtime').':'.$ref->getStartLine().'-'.$ref->getEndLine(),
                     'static'    => $static,
+                    'this'      => null !== $closureThis ? self::normalizeForKey($closureThis, $depth + 1) : null,
                 ];
             } catch (\Throwable) {
                 return '__closure:'.spl_object_id($value);
@@ -65,7 +73,7 @@ class TokenCache
                 foreach ($ref->getProperties() as $prop) {
                     $propVal = $prop->getValue($value);
                     if (\is_scalar($propVal) || null === $propVal || \is_array($propVal)) {
-                        $props[$prop->getName()] = self::normalizeForKey($propVal);
+                        $props[$prop->getName()] = self::normalizeForKey($propVal, $depth + 1);
                     }
                 }
                 ksort($props);

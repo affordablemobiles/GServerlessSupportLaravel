@@ -48,7 +48,7 @@ class AuthTokenMiddleware
     private static ?\WeakMap $retryableRequests = null;
 
     /**
-     * Tracks initial 401 PSR-7 ResponseInterface instances that are being retried.
+     * Tracks initial 401/500 PSR-7 ResponseInterface instances that are being retried.
      *
      * @var null|\WeakMap<ResponseInterface,bool>
      */
@@ -199,11 +199,19 @@ class AuthTokenMiddleware
     }
 
     /**
+     * Check whether a specific PSR-7 ResponseInterface was already intercepted and retried by AuthTokenMiddleware.
+     */
+    public static function isResponseRetried(?ResponseInterface $response): bool
+    {
+        return null !== $response && null !== self::$retriedResponses && isset(self::$retriedResponses[$response]);
+    }
+
+    /**
      * Check whether a 401 response corresponds to an initial pre-retry attempt that AuthTokenMiddleware will retry.
      */
     public static function isInitialRetryableAttempt(?RequestInterface $request, ?ResponseInterface $response = null): bool
     {
-        if (null !== $response && null !== self::$retriedResponses && isset(self::$retriedResponses[$response])) {
+        if (self::isResponseRetried($response)) {
             return true;
         }
 

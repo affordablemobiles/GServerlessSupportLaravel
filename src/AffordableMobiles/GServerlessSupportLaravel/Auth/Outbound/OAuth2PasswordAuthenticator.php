@@ -64,22 +64,12 @@ class OAuth2PasswordAuthenticator extends AbstractOAuth2Authenticator
             $params['scope'] = $this->scope;
         }
 
-        $requestOptions = [];
-
-        if ('client_secret_basic' === $this->authMethod) {
-            $requestOptions['headers'] = [
-                'Authorization' => $this->buildBasicAuthHeader($this->clientId, $this->clientSecret),
-            ];
-            $requestOptions['form_params'] = $params;
-        } elseif ('client_secret_json' === $this->authMethod) {
-            $params['client_id']           = $this->clientId;
-            $params['client_secret']       = $this->clientSecret;
-            $requestOptions['json']        = $params;
-        } else {
-            $params['client_id']           = $this->clientId;
-            $params['client_secret']       = $this->clientSecret;
-            $requestOptions['form_params'] = $params;
-        }
+        $requestOptions = $this->buildClientAuthRequestOptions(
+            $params,
+            $this->clientId,
+            $this->clientSecret,
+            $this->authMethod,
+        );
 
         $data = $this->executeTokenRequest($requestOptions, $options);
 

@@ -494,8 +494,8 @@ Cache keys are computed using a SHA-256 hash across all identity dimensions:
 `outbound_token_<hash(driver, token_url, client_id, scopes, subject, user_hash)>`
 
 ### Dynamic TTL & Safety Margin
-Tokens are cached for:
-$$\text{TTL} = \max(30, \text{expires\_in} - 120)$$
+Tokens are cached with an expiry safety buffer (default `120` seconds) when the remaining lifetime exceeds the buffer:
+$$\text{TTL} = \text{expires\_in} - \text{buffer\_seconds} \quad (\text{cached when } \text{TTL} > 0)$$
 
 ### Automatic 401 Re-Authentication Retry
 If an external provider revokes an access token before its scheduled expiration and returns `401 Unauthorized`, `AuthTokenMiddleware` automatically:

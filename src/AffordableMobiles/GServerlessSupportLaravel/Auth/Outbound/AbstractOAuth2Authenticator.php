@@ -150,6 +150,39 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
     }
 
     /**
+     * Build Guzzle request options for client authentication ('client_secret_basic', 'client_secret_post', 'client_secret_json', 'client_secret_query').
+     *
+     * @param array<string,mixed> $params
+     *
+     * @return array<string,mixed>
+     */
+    protected function buildClientAuthRequestOptions(array $params, string $clientId, string $clientSecret, string $authMethod): array
+    {
+        $requestOptions = [];
+
+        if ('client_secret_basic' === $authMethod) {
+            $requestOptions['headers'] = [
+                'Authorization' => $this->buildBasicAuthHeader($clientId, $clientSecret),
+            ];
+            $requestOptions['form_params'] = $params;
+        } elseif ('client_secret_json' === $authMethod) {
+            $params['client_id']     = $clientId;
+            $params['client_secret'] = $clientSecret;
+            $requestOptions['json']  = $params;
+        } elseif ('client_secret_query' === $authMethod) {
+            $params['client_id']     = $clientId;
+            $params['client_secret'] = $clientSecret;
+            $requestOptions['query'] = $params;
+        } else {
+            $params['client_id']           = $clientId;
+            $params['client_secret']       = $clientSecret;
+            $requestOptions['form_params'] = $params;
+        }
+
+        return $requestOptions;
+    }
+
+    /**
      * Execute HTTP token request with clean Guzzle client and standard error handling.
      *
      * @param array<string,mixed> $requestOptions

@@ -437,13 +437,39 @@ class SoapClient extends \SoapClient
         if (isset($options['client_cert'])) {
             if (\is_array($options['client_cert'])) {
                 $this->clientCert = $options['client_cert'];
+            } elseif (\is_string($options['client_cert'])) {
+                $this->withClientCert($options['client_cert']);
             }
             unset($options['client_cert']);
         } elseif (isset($options['mtls'])) {
             if (\is_array($options['mtls'])) {
                 $this->clientCert = $options['mtls'];
+            } elseif (\is_string($options['mtls'])) {
+                $this->withClientCert($options['mtls']);
             }
             unset($options['mtls']);
+        } elseif (isset($options['cert'])) {
+            $this->withClientCert(
+                cert: $options['cert'],
+                key: $options['ssl_key'] ?? $options['key'] ?? null,
+                certPassword: isset($options['cert_password']) ? (string) $options['cert_password'] : null,
+                keyPassword: isset($options['key_password']) ? (string) $options['key_password'] : null,
+            );
+            unset($options['cert'], $options['ssl_key'], $options['key'], $options['cert_password'], $options['key_password']);
+        }
+
+        if (isset($options['proxy'])) {
+            $proxy = (string) $options['proxy'];
+            if ('' !== $proxy && !str_contains($proxy, '://')) {
+                $proxy = 'http://'.$proxy;
+            }
+            $this->withHttpOptions(['proxy' => $proxy]);
+            unset($options['proxy']);
+        }
+
+        if (isset($options['verify'])) {
+            $this->withHttpOptions(['verify' => $options['verify']]);
+            unset($options['verify']);
         }
 
         if (isset($options['http_options'])) {
@@ -562,16 +588,20 @@ class SoapClient extends \SoapClient
             $request = $this->buildPendingRequest();
 
             if (isset($options['proxy'])) {
-                $request->withOptions(['proxy' => $options['proxy']]);
+                $proxy = (string) $options['proxy'];
+                if ('' !== $proxy && !str_contains($proxy, '://')) {
+                    $proxy = 'http://'.$proxy;
+                }
+                $request->withOptions(['proxy' => $proxy]);
             }
             if (isset($options['verify'])) {
                 $request->withOptions(['verify' => $options['verify']]);
             }
             if (isset($options['cert'])) {
-                $request->withOptions(['cert' => $options['cert']]);
-            }
-            if (isset($options['ssl_key'])) {
-                $request->withOptions(['ssl_key' => $options['ssl_key']]);
+                $request->withClientCert(
+                    cert: $options['cert'],
+                    key: $options['ssl_key'] ?? $options['key'] ?? null,
+                );
             }
 
             try {

@@ -18,7 +18,7 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
     /**
      * @param mixed               $refreshToken         Refresh token string, invokable class string, or callable
      * @param null|string         $scope                Optional scope
-     * @param string              $authMethod           Authentication method: 'client_secret_basic' or 'client_secret_post'
+     * @param string              $authMethod           Authentication method: 'client_secret_basic', 'client_secret_post', 'client_secret_json', or 'client_secret_query'
      * @param mixed               $onTokenRefreshed     Callback, invokable class string, or [Class, method]
      * @param array<string,mixed> $extraTokenParams     Additional parameters for token request
      * @param array<string,mixed> $extraResourceHeaders Additional headers for resource request
@@ -103,18 +103,12 @@ class OAuth2RefreshTokenAuthenticator extends AbstractOAuth2Authenticator
             $params['scope'] = $this->scope;
         }
 
-        $requestOptions = [];
-
-        if ('client_secret_basic' === $this->authMethod) {
-            $requestOptions['headers'] = [
-                'Authorization' => $this->buildBasicAuthHeader($this->clientId, $this->clientSecret),
-            ];
-            $requestOptions['form_params'] = $params;
-        } else {
-            $params['client_id']           = $this->clientId;
-            $params['client_secret']       = $this->clientSecret;
-            $requestOptions['form_params'] = $params;
-        }
+        $requestOptions = $this->buildClientAuthRequestOptions(
+            $params,
+            $this->clientId,
+            $this->clientSecret,
+            $this->authMethod,
+        );
 
         $data = $this->executeTokenRequest($requestOptions, $options);
 

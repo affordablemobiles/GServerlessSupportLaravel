@@ -13,16 +13,6 @@ class UriMatcher
         'proxy',
         'verify',
         'resolve',
-        'mtls',
-        'cert',
-        'certificate',
-        'key',
-        'ssl_key',
-        'private_key',
-        'cert_password',
-        'passphrase',
-        'key_password',
-        'in_memory',
     ];
 
     /**
@@ -65,8 +55,9 @@ class UriMatcher
 
                 if (Str::is($hostPattern, $host) && Str::is($pathPattern, $path)) {
                     $candidates[] = [
-                        'score' => self::calculateScore($hostPattern, $pathPattern),
-                        'value' => $value,
+                        'host_score' => self::calculateScore($hostPattern, null),
+                        'score'      => self::calculateScore($hostPattern, $pathPattern),
+                        'value'      => $value,
                     ];
                 }
 
@@ -76,10 +67,13 @@ class UriMatcher
             // 2. Key is host-only (exact match, wildcard, or catch-all '*')
             $hostKey = strtolower($trimmedKey);
             if (Str::is($hostKey, $host)) {
+                $hostScore = self::calculateScore($hostKey, null);
+
                 if (\is_array($value) && !self::isPathMap($value)) {
                     $hostOnlyDefaults[] = [
-                        'score' => self::calculateScore($hostKey, null),
-                        'value' => $value,
+                        'host_score' => $hostScore,
+                        'score'      => $hostScore,
+                        'value'      => $value,
                     ];
                 }
 
@@ -92,8 +86,9 @@ class UriMatcher
                                 unset($merged['paths']);
                             }
                             $candidates[] = [
-                                'score' => self::calculateScore($hostKey, $subPathPattern),
-                                'value' => $merged,
+                                'host_score' => $hostScore,
+                                'score'      => self::calculateScore($hostKey, $subPathPattern),
+                                'value'      => $merged,
                             ];
                         }
                     }
@@ -104,8 +99,9 @@ class UriMatcher
                         $subPathPattern = '/'.ltrim((string) $subPath, '/');
                         if (Str::is($subPathPattern, $path)) {
                             $candidates[] = [
-                                'score' => self::calculateScore($hostKey, $subPathPattern),
-                                'value' => $subValue,
+                                'host_score' => $hostScore,
+                                'score'      => self::calculateScore($hostKey, $subPathPattern),
+                                'value'      => $subValue,
                             ];
                         }
                     }
@@ -114,8 +110,9 @@ class UriMatcher
                 }
 
                 $candidates[] = [
-                    'score' => self::calculateScore($hostKey, null),
-                    'value' => $value,
+                    'host_score' => $hostScore,
+                    'score'      => $hostScore,
+                    'value'      => $value,
                 ];
             }
         }
@@ -126,15 +123,18 @@ class UriMatcher
 
         usort($candidates, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
 
-        $winner = $candidates[0]['value'];
+        $winner          = $candidates[0]['value'];
+        $winnerHostScore = $candidates[0]['host_score'];
 
-        // Inherit shared transport options (proxy, verify, resolve, mtls) from matching host-level config if not overridden
+        // Inherit shared network transport options (proxy, verify, resolve) from matching host-level config of equal or higher host specificity
         if (\is_array($winner) && !empty($hostOnlyDefaults)) {
             usort($hostOnlyDefaults, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
-            $hostBase = $hostOnlyDefaults[0]['value'];
-            foreach (self::TRANSPORT_KEYS as $tKey) {
-                if (\array_key_exists($tKey, $hostBase) && !\array_key_exists($tKey, $winner)) {
-                    $winner[$tKey] = $hostBase[$tKey];
+            if ($hostOnlyDefaults[0]['host_score'] >= $winnerHostScore) {
+                $hostBase = $hostOnlyDefaults[0]['value'];
+                foreach (self::TRANSPORT_KEYS as $tKey) {
+                    if (\array_key_exists($tKey, $hostBase) && !\array_key_exists($tKey, $winner)) {
+                        $winner[$tKey] = $hostBase[$tKey];
+                    }
                 }
             }
         }

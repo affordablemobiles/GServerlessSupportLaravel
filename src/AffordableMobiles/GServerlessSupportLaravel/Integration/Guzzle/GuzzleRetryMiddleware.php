@@ -144,10 +144,7 @@ class GuzzleRetryMiddleware
     }
 
     /**
-     * Provides a closure that can be pushed onto the handler stack.
-     *
-     * Example:
-     * <code>$handlerStack->push(GuzzleRetryMiddleware::factory());</code>
+     *No-args factory method that returns a closure to push onto the handler stack.
      *
      * @param array<string,mixed> $defaultOptions
      */
@@ -160,7 +157,7 @@ class GuzzleRetryMiddleware
      * No exceptions were thrown during processing.
      *
      * Depending on where this middleware is in the stack, the response could still
-     * be unsuccessful (e.g. 429 or 503), so check to see if it should be retried
+     * be unsuccessful (e.g. 429 or 503), so check to see if it should be retried.
      *
      * @param array<string,mixed> $options
      */
@@ -189,7 +186,7 @@ class GuzzleRetryMiddleware
                 }
             // If this was a connection exception, test to see if we should retry based on connect timeout rules
             } elseif ($reason instanceof ConnectException) {
-                // If was another type of exception, test if we should retry based on timeout rules
+                // If was another type of exception, test if we retry based on timeout rules
                 if ($this->shouldRetryConnectException($options, $request, $reason)) {
                     return $this->doRetry($request, $options);
                 }
@@ -325,9 +322,8 @@ class GuzzleRetryMiddleware
      */
     protected function countRemainingRetries(array $options): int
     {
-        $retryCount = isset($options['retry_count']) ? (int) $options['retry_count'] : 0;
-
-        $numAllowed = isset($options['max_retry_attempts'])
+        $retryCount  = isset($options['retry_count']) ? (int) $options['retry_count'] : 0;
+        $numAllowed  = isset($options['max_retry_attempts'])
             ? (int) $options['max_retry_attempts']
             : $this->defaultOptions['max_retry_attempts'];
 
@@ -357,16 +353,16 @@ class GuzzleRetryMiddleware
         $delayTimeout = $this->determineDelayTimeout($options, $response);
 
         // Callback?
-        \call_user_func_array(
-            $options['on_retry_callback'] ?? [$this, 'onRetry'],
-            [
+        $callback = $options['on_retry_callback'] ?? [$this, 'onRetry'];
+        if (\is_callable($callback)) {
+            ($callback)(
                 (int) $options['retry_count'],
                 $delayTimeout,
-                &$request,
-                &$options,
+                $request,
+                $options,
                 $response,
-            ],
-        );
+            );
+        }
 
         // Delay!
         \call_user_func($options['sleep_function'], (int) $delayTimeout);
@@ -380,7 +376,7 @@ class GuzzleRetryMiddleware
      *
      * @param array<string,mixed> $options
      */
-    protected function onRetry(int $retryCount, float $delay, RequestInterface &$request, array &$options, ?ResponseInterface $response): void
+    protected function onRetry(int $retryCount, float $delay, RequestInterface $request, array $options, ?ResponseInterface $response = null): void
     {
         $sanitizedUri = UpstreamHttpException::sanitizeUrl((string) $request->getUri());
 

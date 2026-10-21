@@ -124,7 +124,7 @@ class AuthTokenMiddleware
             }
 
             $initialRequest = $request;
-            $headersBefore  = array_keys( array_change_key_case($request->getHeaders(), CASE_LOWER));
+            $headersBefore  = array_keys(array_change_key_case($request->getHeaders(), CASE_LOWER));
 
             try {
                 $authenticator = $this->resolveAuthenticator($request, $options);

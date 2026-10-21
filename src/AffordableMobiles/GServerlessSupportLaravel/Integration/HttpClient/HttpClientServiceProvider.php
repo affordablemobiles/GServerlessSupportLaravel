@@ -77,8 +77,14 @@ class HttpClientServiceProvider extends ServiceProvider
                     if ($handler instanceof Handler) {
                         $handler->dontReportDuplicates();
                         $handler->dontReportWhen(static function (\Throwable $e): bool {
-                            if ($e instanceof UpstreamHttpException || $e instanceof OutboundAuthenticationException) {
+                            if ($e instanceof UpstreamHttpException) {
                                 return false;
+                            }
+
+                            if ($e instanceof OutboundAuthenticationException) {
+                                $cause = $e->getPrevious();
+
+                                return null !== $cause && OutboundHttpTelemetryListener::wasReported($cause);
                             }
 
                             if ($e instanceof RequestException && OutboundHttpTelemetryListener::wasReported($e)) {

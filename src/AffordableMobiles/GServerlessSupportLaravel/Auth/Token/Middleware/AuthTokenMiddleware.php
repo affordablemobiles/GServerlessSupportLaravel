@@ -135,8 +135,11 @@ class AuthTokenMiddleware
                 }
             } catch (OutboundAuthenticationException $e) {
                 if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {
-                    OutboundHttpTelemetryListener::markReported($e);
-                    report($e);
+                    $cause = $e->getPrevious();
+                    if (null === $cause || !OutboundHttpTelemetryListener::wasReported($cause)) {
+                        OutboundHttpTelemetryListener::markReported($e);
+                        report($e);
+                    }
                 }
 
                 throw $e;
@@ -693,8 +696,11 @@ class AuthTokenMiddleware
             $freshRequest = $this->synchronizeRequestBody($freshRequest);
         } catch (OutboundAuthenticationException $e) {
             if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {
-                OutboundHttpTelemetryListener::markReported($e);
-                report($e);
+                $cause = $e->getPrevious();
+                if (null === $cause || !OutboundHttpTelemetryListener::wasReported($cause)) {
+                    OutboundHttpTelemetryListener::markReported($e);
+                    report($e);
+                }
             }
 
             throw $e;

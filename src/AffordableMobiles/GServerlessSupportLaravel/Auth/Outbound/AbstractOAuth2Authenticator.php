@@ -123,6 +123,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
             'token_response_key'    => 'access_token' !== $this->tokenResponseKey ? $this->tokenResponseKey : null,
             'token_client_auth'     => $this->tokenClientOptions['auth']    ?? null,
             'token_client_headers'  => $this->tokenClientOptions['headers'] ?? null,
+            'token_client_query'    => $this->tokenClientOptions['query']   ?? null,
             'token_client_cert'     => $this->tokenClientOptions['cert']    ?? null,
             'token_client_ssl_key'  => $this->tokenClientOptions['ssl_key'] ?? null,
             'token_client_curl'     => $tokenCurl,
@@ -269,11 +270,12 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 $this->handleTokenErrorResponse($e->response->toPsrResponse());
             } catch (\Throwable $e) {
                 $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
+                UpstreamHttpException::sanitizeExceptionChain($e, true);
 
                 throw new TokenExchangeException(
                     message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
-                    previous: null,
+                    previous: $e,
                     tokenEndpoint: $sanitizedTokenUrl,
                 );
             }
@@ -293,11 +295,12 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 $this->handleTokenErrorResponse($e->getResponse());
             } catch (\Throwable $e) {
                 $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
+                UpstreamHttpException::sanitizeExceptionChain($e, true);
 
                 throw new TokenExchangeException(
                     message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                     code: (int) $e->getCode(),
-                    previous: null,
+                    previous: $e,
                     tokenEndpoint: $sanitizedTokenUrl,
                 );
             }
@@ -339,10 +342,11 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         $firstLine = \sprintf('[%s] POST -> %d %s', $host, $status, $reason);
         $urlLine   = \sprintf('URL: %s', $sanitizedTokenUrl);
 
-        $summary = '' !== $description
+        $rawSummary = '' !== $description
             ? $description
             : ('' !== $error ? $error : ($response ? (Message::bodySummary($response, 250) ?? 'No response body') : 'No response body'));
 
+        $summary = UpstreamHttpException::sanitizeTextUrls($rawSummary);
         $message = \sprintf("%s\n%s\nResponse summary:\n%s", $firstLine, $urlLine, $summary);
 
         if (401 === $status || 'invalid_client' === $error) {

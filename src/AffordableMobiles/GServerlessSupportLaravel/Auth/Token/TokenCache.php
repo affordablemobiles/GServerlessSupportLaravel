@@ -6,6 +6,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Token;
 
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
 use Psr\SimpleCache\CacheInterface;
@@ -169,6 +170,8 @@ class TokenCache
                 try {
                     $lock     = $driver->lock('lock_'.$lockKey, 15);
                     $acquired = (bool) $lock->block(10);
+                } catch (LockTimeoutException $e) {
+                    throw $e;
                 } catch (\Throwable) {
                     $acquired = false;
                 }

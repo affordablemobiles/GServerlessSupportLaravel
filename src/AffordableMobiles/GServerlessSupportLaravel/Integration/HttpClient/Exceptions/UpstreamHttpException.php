@@ -41,6 +41,10 @@ abstract class UpstreamHttpException extends HttpClientException
         ?\Throwable $previous = null,
         ?int $summaryTruncateAt = self::DEFAULT_SUMMARY_LENGTH,
     ) {
+        if (null !== $previous) {
+            self::sanitizeExceptionChain($previous, true);
+        }
+
         $message = $this->prepareMessage($request, $response, $summaryTruncateAt);
 
         parent::__construct($message, $response->status(), $previous);
@@ -59,7 +63,7 @@ abstract class UpstreamHttpException extends HttpClientException
     }
 
     /**
-     * Redact userinfo and sensitive query-string parameters from a URL.
+     * Redact userinfo and sensitive query-string parameters (including bracketed keys) from a URL.
      */
     public static function sanitizeUrl(string $url): string
     {
@@ -84,10 +88,21 @@ abstract class UpstreamHttpException extends HttpClientException
             if ('' === $segment) {
                 continue;
             }
-            $parts       = explode('=', $segment, 2);
-            $name        = strtolower(rawurldecode($parts[0]));
-            $isSensitive = \in_array($name, self::SENSITIVE_QUERY_KEYS, true)
-                || 1 === preg_match('/(secret|password|passwd|token|api[-_]?key|signature|sig)$/i', $name);
+            $parts      = explode('=', $segment, 2);
+            $name       = strtolower(rawurldecode($parts[0]));
+            $components = preg_split('/[\[\]]+/', $name, -1, PREG_SPLIT_NO_EMPTY) ?: [$name];
+
+            $isSensitive = false;
+            foreach ($components as $comp) {
+                if (
+                    \in_array($comp, self::SENSITIVE_QUERY_KEYS, true)
+                    || 1 === preg_match('/(secret|password|passwd|token|api[-_]?key|signature|sig)$/i', $comp)
+                ) {
+                    $isSensitive = true;
+
+                    break;
+                }
+            }
 
             if ($isSensitive) {
                 $segments[] = $parts[0].'=[REDACTED]';
@@ -113,6 +128,37 @@ abstract class UpstreamHttpException extends HttpClientException
             static fn (array $m): string => self::sanitizeUrl($m[0]),
             $text,
         );
+    }
+
+    /**
+     * Sanitize URLs inside an exception's message in-place (preserving object identity for deduplication)
+     * and optionally detach its causal chain.
+     */
+    public static function sanitizeExceptionChain(\Throwable $exception, bool $detachPrevious = true): \Throwable
+    {
+        try {
+            $msgProp = new \ReflectionProperty(\Exception::class, 'message');
+            $msgProp->setAccessible(true);
+
+            $prevProp = new \ReflectionProperty(\Exception::class, 'previous');
+            $prevProp->setAccessible(true);
+
+            $curr = $exception;
+            while ($curr instanceof \Throwable) {
+                if ($curr instanceof \Exception) {
+                    $msgProp->setValue($curr, self::sanitizeTextUrls($curr->getMessage()));
+                }
+                $next = $curr->getPrevious();
+                if ($detachPrevious && $curr === $exception && null !== $next && $curr instanceof \Exception) {
+                    $prevProp->setValue($curr, null);
+                }
+                $curr = $next;
+            }
+        } catch (\Throwable) {
+            // Ignore reflection errors
+        }
+
+        return $exception;
     }
 
     /**
@@ -169,7 +215,7 @@ abstract class UpstreamHttpException extends HttpClientException
         $bodySummary = Message::bodySummary($psrResponse, $truncateAt);
 
         return null !== $bodySummary
-            ? \sprintf("%s\n%s\nResponse summary:\n%s", $firstLine, $urlLine, $bodySummary)
+            ? \sprintf("%s\n%s\nResponse summary:\n%s", $firstLine, $urlLine, self::sanitizeTextUrls($bodySummary))
             : \sprintf("%s\n%s", $firstLine, $urlLine);
     }
 }

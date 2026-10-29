@@ -135,6 +135,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 'auth.ws_trust_status' => 'error',
                 'auth.ws_trust_error'  => $e->getMessage(),
             ]);
+
             throw $e;
         }
 
@@ -374,6 +375,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 'auth.ws_trust_exchange'       => 'error',
                 'auth.ws_trust_exchange_error' => $e->getMessage(),
             ]);
+
             throw $e;
         }
     }

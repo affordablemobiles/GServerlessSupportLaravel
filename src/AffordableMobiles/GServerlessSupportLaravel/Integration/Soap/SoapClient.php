@@ -676,6 +676,7 @@ class SoapClient extends \SoapClient
                     'soap.wsdl_load'  => 'error',
                     'soap.wsdl_error' => $e->getMessage(),
                 ]);
+
                 throw new \SoapFault(
                     'WSDL',
                     \sprintf('Failed to load WSDL from [%s]: %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), UpstreamHttpException::sanitizeTextUrls($e->getMessage()))

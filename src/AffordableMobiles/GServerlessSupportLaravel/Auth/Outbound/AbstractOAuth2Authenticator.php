@@ -76,6 +76,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 'auth.resolve_status' => 'error',
                 'auth.resolve_error'  => $e->getMessage(),
             ]);
+
             throw $e;
         }
 
@@ -359,6 +360,7 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
                 'auth.token_exchange'       => 'error',
                 'auth.token_exchange_error' => $e->getMessage(),
             ]);
+
             throw $e;
         }
     }

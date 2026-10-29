@@ -76,12 +76,14 @@ class KmsSigner implements JwtSignerInterface
                 'gcp.kms.status' => 'error',
                 'gcp.kms.error'  => $e->getMessage(),
             ]);
+
             throw $e;
         } catch (\Throwable $e) {
             SimpleSpan::post([
                 'gcp.kms.status' => 'error',
                 'gcp.kms.error'  => $e->getMessage(),
             ]);
+
             throw new SigningException(
                 \sprintf('Google Cloud KMS asymmetricSign failed for key [%s]: %s', $this->keyVersionName, $e->getMessage()),
                 (int) $e->getCode(),

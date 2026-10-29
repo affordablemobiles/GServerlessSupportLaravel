@@ -236,12 +236,14 @@ class IAMSigner implements JwtSignerInterface, Signer
                 'gcp.iam.status' => 'error',
                 'gcp.iam.error'  => $e->getMessage(),
             ]);
+
             throw $e;
         } catch (\Throwable $e) {
             SimpleSpan::post([
                 'gcp.iam.status' => 'error',
                 'gcp.iam.error'  => $e->getMessage(),
             ]);
+
             throw new SigningException(
                 \sprintf('Google IAM signBlob failed for service account [%s]: %s', $serviceAccount, $e->getMessage()),
                 (int) $e->getCode(),

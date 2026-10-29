@@ -42,20 +42,19 @@ class HttpClientServiceProvider extends ServiceProvider
     {
         $config = $this->app->make('config');
 
-        // 1. Global default request options (timeouts, verify, CURLOPT_RESOLVE)
+        // 1. Global default request options (timeouts, verify, CURLOPT_RESOLVE, and Http client marker)
         $globalOptions = (array) $config->get('gserverlesssupport.http-client.options', []);
-        if (!empty($globalOptions)) {
-            if (!empty($globalOptions['resolve'])) {
-                $curlResolve = \defined('CURLOPT_RESOLVE') ? CURLOPT_RESOLVE : 10203;
-                $globalOptions['curl'] ??= [];
-                $globalOptions['curl'][$curlResolve] = array_values(array_unique(array_merge(
-                    (array) ($globalOptions['curl'][$curlResolve] ?? []),
-                    (array) $globalOptions['resolve']
-                )));
-                unset($globalOptions['resolve']);
-            }
-            Http::globalOptions($globalOptions);
+        if (!empty($globalOptions['resolve'])) {
+            $curlResolve = \defined('CURLOPT_RESOLVE') ? CURLOPT_RESOLVE : 10203;
+            $globalOptions['curl'] ??= [];
+            $globalOptions['curl'][$curlResolve] = array_values(array_unique(array_merge(
+                (array) ($globalOptions['curl'][$curlResolve] ?? []),
+                (array) $globalOptions['resolve']
+            )));
+            unset($globalOptions['resolve']);
         }
+        $globalOptions['_gserverless_http_client'] = true;
+        Http::globalOptions($globalOptions);
 
         // 2. Global retry middleware for GCP serverless network / connect timeouts
         if ($config->get('gserverlesssupport.http-client.retry.enabled', true)) {

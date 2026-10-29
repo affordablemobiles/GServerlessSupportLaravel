@@ -46,7 +46,7 @@ class HttpInstrumentation implements InstrumentationInterface
                         ->setAttribute(TraceAttributes::URL_FULL, $request->fullUrl())
                         ->setAttribute(TraceAttributes::HTTP_REQUEST_METHOD, $request->method())
                         ->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $request->header('Content-Length'))
-                        ->setAttribute(TraceAttributes::URL_SCHEME, $request->getScheme())
+                        ->setAttribute(TraceAttributes::URL_SCHEME, $request->getScheme())\
                         ->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $request->getProtocolVersion())
                         ->setAttribute(TraceAttributes::NETWORK_PEER_ADDRESS, $request->ip())
                         ->setAttribute(TraceAttributes::URL_PATH, self::httpTarget($request))
@@ -65,29 +65,45 @@ class HttpInstrumentation implements InstrumentationInterface
                 return [$request];
             },
             post: static function (Kernel $kernel, array $params, ?Response $response, ?\Throwable $exception): void {
-                $scope = Context::storage()->scope();
+                $request  = ($params[0] instanceof Request) ? $params[0] : null;
+                $rootSpan = $request?->attributes->get(SpanInterface::class);
+
+                while ($scope = Context::storage()->scope()) {
+                    $scope->detach();
+                    $span = Span::fromContext($scope->context());
+
+                    if ($exception) {
+                        $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
+                        $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
+                    }
+
+                    if ($span === $rootSpan || !$rootSpan) {
+                        break;
+                    }
+
+                    $span->setStatus(StatusCode::STATUS_ERROR, 'Span abandoned due to uncaught exception or fatal error');
+                    $span->end();
+                }
+
                 if (!$scope) {
                     return;
                 }
-                $scope->detach();
-                $span = Span::fromContext($scope->context());
-                if ($exception) {
-                    $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
-                    $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
-                }
-                if ($response) {
-                    if ($response->getStatusCode() >= 400) {
-                        $span->setStatus(StatusCode::STATUS_ERROR);
+
+                if ($span) {
+                    if ($response) {
+                        if ($response->getStatusCode() >= 400) {
+                            $span->setStatus(StatusCode::STATUS_ERROR);
+                        }
+                        $span->setAttribute(TraceAttributes::HTTP_RESPONSE_STATUS_CODE, $response->getStatusCode());
+                        $span->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $response->getProtocolVersion());
+                        $span->setAttribute(TraceAttributes::HTTP_RESPONSE_BODY_SIZE, $response->headers->get('Content-Length'));
+
+                        // Propagate X-Cloud-Trace-Context header to response
+                        Globals::propagator()->inject($response, ResponsePropagationSetter::instance(), $scope->context());
                     }
-                    $span->setAttribute(TraceAttributes::HTTP_RESPONSE_STATUS_CODE, $response->getStatusCode());
-                    $span->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $response->getProtocolVersion());
-                    $span->setAttribute(TraceAttributes::HTTP_RESPONSE_BODY_SIZE, $response->headers->get('Content-Length'));
 
-                    // Propagate X-Cloud-Trace-Context header to response
-                    Globals::propagator()->inject($response, ResponsePropagationSetter::instance(), $scope->context());
+                    $span->end();
                 }
-
-                $span->end();
             }
         );
     }

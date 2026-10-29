@@ -46,7 +46,7 @@ class HttpInstrumentation implements InstrumentationInterface
                         ->setAttribute(TraceAttributes::URL_FULL, $request->fullUrl())
                         ->setAttribute(TraceAttributes::HTTP_REQUEST_METHOD, $request->method())
                         ->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $request->header('Content-Length'))
-                        ->setAttribute(TraceAttributes::URL_SCHEME, $request->getScheme())\
+                        ->setAttribute(TraceAttributes::URL_SCHEME, $request->getScheme())
                         ->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $request->getProtocolVersion())
                         ->setAttribute(TraceAttributes::NETWORK_PEER_ADDRESS, $request->ip())
                         ->setAttribute(TraceAttributes::URL_PATH, self::httpTarget($request))

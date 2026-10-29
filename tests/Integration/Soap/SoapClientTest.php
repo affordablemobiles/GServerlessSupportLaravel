@@ -275,4 +275,54 @@ XML;
         self::assertStringContainsString('schemaLocation="https://ws.example.com/services/common/common.xsd"', $rewrittenXml);
         self::assertStringContainsString('schemaLocation="https://other.com/external.xsd"', $rewrittenXml);
     }
+
+    public function testRemoteWsdlRecursiveMaterializeImportsRewritesToLocalFilesAndRejectsMalformedXml(): void
+    {
+        $rootWsdl = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+    <types>
+        <xsd:schema>
+            <xsd:import schemaLocation="types/subtypes.xsd" namespace="http://example.com/types"/>
+        </xsd:schema>
+    </types>
+</definitions>
+XML;
+
+        $subtypesXsd = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="http://example.com/types">
+    <xsd:element name="OrderRequest" type="xsd:string"/>
+</xsd:schema>
+XML;
+
+        $this->httpFactory->fake([
+            'https://ws.example.com/services/v1/recursive.wsdl'       => $this->httpFactory->response($rootWsdl, 200),
+            'https://ws.example.com/services/v1/types/subtypes.xsd'   => $this->httpFactory->response($subtypesXsd, 200),
+            'https://ws.example.com/services/v1/maintenance-page.wsdl' => $this->httpFactory->response('<html><body>503 Maintenance<br>Not valid XML</body></html>', 200),
+        ]);
+
+        $resolver = new class extends SoapClient {
+            public function __construct() {}
+
+            public function resolve(string $wsdl, array $options): string
+            {
+                return $this->resolveRemoteWsdl($wsdl, $options);
+            }
+        };
+
+        $localWsdlPath = $resolver->resolve('https://ws.example.com/services/v1/recursive.wsdl', [
+            'cache_wsdl'          => 0,
+            'materialize_imports' => true,
+        ]);
+
+        $rewrittenContent = (string) file_get_contents($localWsdlPath);
+        self::assertMatchesRegularExpression('#schemaLocation="/tmp/cache/GServerlessSupportLaravel/wsdl/xsd_[0-9a-f]{64}\.xsd"#', $rewrittenContent);
+
+        $this->expectException(\SoapFault::class);
+        $this->expectExceptionMessage('malformed XML payload');
+        $resolver->resolve('https://ws.example.com/services/v1/maintenance-page.wsdl', [
+            'cache_wsdl' => 0,
+        ]);
+    }
 }

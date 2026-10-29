@@ -140,6 +140,7 @@ class AuthTokenMiddleware
                         'auth.driver'     => $authenticator::class,
                         'auth.target_uri' => (string) $request->getUri()->withQuery(''),
                     ]);
+
                     try {
                         $request = $authenticator->authenticate($request, $options);
                         $request = $this->synchronizeRequestBody($request);
@@ -149,6 +150,7 @@ class AuthTokenMiddleware
                             'auth.status' => 'error',
                             'auth.error'  => $e->getMessage(),
                         ]);
+
                         throw $e;
                     }
                 }
@@ -196,6 +198,7 @@ class AuthTokenMiddleware
                                 'auth.driver'               => $authenticator::class,
                                 'auth.response_status_code' => (string) $response->getStatusCode(),
                             ]);
+
                             try {
                                 $retryPromise = $this->retryWithFreshToken($handler, $initialRequest, $options, $authenticator);
                                 SimpleSpan::post(['auth.retry_triggered' => 'true']);
@@ -206,6 +209,7 @@ class AuthTokenMiddleware
                                     'auth.retry_triggered' => 'true',
                                     'auth.retry_error'     => $e->getMessage(),
                                 ]);
+
                                 throw $e;
                             }
                         }
@@ -226,6 +230,7 @@ class AuthTokenMiddleware
                                     'auth.driver'               => $authenticator::class,
                                     'auth.response_status_code' => (string) $errResponse->getStatusCode(),
                                 ]);
+
                                 try {
                                     $retryPromise = $this->retryWithFreshToken($handler, $initialRequest, $options, $authenticator);
                                     SimpleSpan::post(['auth.retry_triggered' => 'true']);
@@ -236,6 +241,7 @@ class AuthTokenMiddleware
                                         'auth.retry_triggered' => 'true',
                                         'auth.retry_error'     => $e->getMessage(),
                                     ]);
+
                                     throw $e;
                                 }
                             }

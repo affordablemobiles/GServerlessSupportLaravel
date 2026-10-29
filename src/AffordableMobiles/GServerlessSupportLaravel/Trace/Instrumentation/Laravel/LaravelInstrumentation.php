@@ -52,7 +52,8 @@ class LaravelInstrumentation implements InstrumentationInterface
             'terminate',
             pre: static function (Kernel $kernel, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 SimpleSpan::pre($instrumentation, 'laravel/terminate', []);
-            },\n            post: static function (Kernel $kernel, array $params, mixed $response, ?\Throwable $exception): void {
+            },
+            post: static function (Kernel $kernel, array $params, mixed $response, ?\Throwable $exception): void {
                 SimpleSpan::post();
             },
         );

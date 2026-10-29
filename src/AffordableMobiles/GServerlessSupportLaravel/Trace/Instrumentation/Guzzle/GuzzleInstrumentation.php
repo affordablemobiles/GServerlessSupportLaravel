@@ -221,20 +221,21 @@ class GuzzleInstrumentation implements InstrumentationInterface
         $host = strtolower($uri->getHost());
 
         // Always propagate internally (within Google serverless, App Engine, Cloud Run, Cloud Functions, and internal domains)
-        if (str_ends_with($host, '.googleapis.com') ||
-            str_ends_with($host, '.run.app') ||
-            str_ends_with($host, '.appspot.com') ||
-            str_ends_with($host, '.cloudfunctions.net') ||
-            str_ends_with($host, '.internal') ||
-            'metadata.google.internal' === $host ||
-            'localhost' === $host ||
-            '127.0.0.1' === $host
+        if (str_ends_with($host, '.googleapis.com')
+            || str_ends_with($host, '.run.app')
+            || str_ends_with($host, '.appspot.com')
+            || str_ends_with($host, '.cloudfunctions.net')
+            || str_ends_with($host, '.internal')
+            || 'metadata.google.internal' === $host
+            || 'localhost'                === $host
+            || '127.0.0.1'                === $host
         ) {
             return true;
         }
 
         // Always propagate if matched against an OIDC audience profile (indicates another secure internal App Engine/Cloud Run/IAP service)
         $audienceMap = [];
+
         try {
             $location    = config('gserverlesssupport.auth.middleware.audience_map_location', 'auth.middleware.audience');
             $audienceMap = (array) config($location, []);
@@ -260,6 +261,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
         // Check explicit whitelisted propagate_hosts configuration patterns (supports exact hostnames and wildcards like '*.internal.net')
         $propagateHosts = [];
+
         try {
             $propagateHosts = (array) config('gserverlesssupport.trace.propagate_hosts', []);
         } catch (\Throwable) {
@@ -267,7 +269,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
         }
 
         if (!empty($propagateHosts)) {
-            $path   = $uri->getPath() ?: '/';
+            $path    = $uri->getPath() ?: '/';
             $matched = UriMatcher::matchHostAndPath($propagateHosts, $host, $path);
             if (null !== $matched) {
                 return false !== $matched;

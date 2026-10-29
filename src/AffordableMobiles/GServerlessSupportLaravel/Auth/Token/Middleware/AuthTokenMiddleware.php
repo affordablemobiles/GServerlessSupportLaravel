@@ -660,7 +660,8 @@ class AuthTokenMiddleware
 
             if (null !== $matched) {
                 if (\is_array($matched)) {
-                    $this->applyTransportOptions($matched, $options);\n                }
+                    $this->applyTransportOptions($matched, $options);
+                }
 
                 return OutboundAuth::fromConfig($matched);
             }

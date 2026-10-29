@@ -10,10 +10,13 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use GuzzleHttp\Psr7\Request as Psr7Request;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Support\Facades\Http;
+use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 
 class WsTrustAuthenticator implements RequestAuthenticatorInterface
 {
@@ -110,12 +113,34 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $cacheKey           = $this->getCacheKey($request, $resolvedClaims, $options);
         $this->lastCacheKey = $cacheKey;
 
-        return TokenCache::remember(
-            $cacheKey,
-            fn (): array => $this->fetchToken($options, $request, $resolvedClaims),
-            $this->fallbackTtl,
-            $this->bufferSeconds,
-        );
+        // Phase 3: Trace WS-Trust cached lookup hit vs miss
+        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+        $cachedToken     = TokenCache::store()->get($cacheKey);
+        $cacheHit        = (null !== $cachedToken && '' !== $cachedToken);
+
+        SimpleSpan::pre($instrumentation, 'OutboundAuth/resolveWsTrustToken', [
+            'auth.ws_trust_cache_hit' => $cacheHit ? 'true' : 'false',
+            'auth.sts_url' => UpstreamHttpException::sanitizeUrl($this->stsUrl),
+            'auth.token_type' => $this->tokenType,
+        ]);
+
+        try {
+            $tokenXml = TokenCache::remember(
+                $cacheKey,
+                fn (): array => $this->fetchToken($options, $request, $resolvedClaims),
+                $this->fallbackTtl,
+                $this->bufferSeconds,
+            );
+            SimpleSpan::post(['auth.ws_trust_status' => 'success']);
+        } catch (\Throwable $e) {
+            SimpleSpan::post([
+                'auth.ws_trust_status' => 'error',
+                'auth.ws_trust_error' => $e->getMessage(),
+            ]);
+            throw $e;
+        }
+
+        return $tokenXml;
     }
 
     /**
@@ -145,27 +170,27 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             ? ($runtimeOptions['curl'][CURLOPT_SSLKEY_BLOB] ?? null)
             : null;
 
-        $certIdentity = array_filter([
-            'cert'               => $this->cert,
-            'key'                => $this->key,
-            'cert_password_hash' => null !== $this->certPassword && '' !== $this->certPassword ? hash('sha256', $this->certPassword) : null,
-            'runtime_cert'       => $runtimeCert,
-            'runtime_key'        => $runtimeKey,
-            'runtime_blob'       => $runtimeBlob,
-            'runtime_key_blob'   => $runtimeKeyBlob,
+        $certIdentity = array_filter([\
+            'cert'               => $this->cert,\
+            'key'                => $this->key,\
+            'cert_password_hash' => null !== $this->certPassword && '' !== $this->certPassword ? hash('sha256', $this->certPassword) : null,\
+            'runtime_cert'       => $runtimeCert,\
+            'runtime_key'        => $runtimeKey,\
+            'runtime_blob'       => $runtimeBlob,\
+            'runtime_key_blob'   => $runtimeKeyBlob,\
         ], static fn (mixed $v): bool => null !== $v && '' !== $v);
 
-        return TokenCache::key([
-            'driver'             => 'ws_trust',
-            'sts_url'            => $this->stsUrl,
-            'sts_wsdl'           => $this->stsWsdl ?? '',
-            'sts_operation'      => $this->stsOperation,
-            'request_type'       => $this->requestType,
-            'trust_namespace'    => $this->trustNamespace,
-            'token_type'         => $this->tokenType,
-            'claims'             => $claims,
-            'cert_identity'      => $certIdentity,
-            'sts_client_options' => $this->stsClientOptions,
+        return TokenCache::key([\
+            'driver'             => 'ws_trust',\
+            'sts_url'            => $this->stsUrl,\
+            'sts_wsdl'           => $this->stsWsdl ?? '',\
+            'sts_operation'      => $this->stsOperation,\
+            'request_type'       => $this->requestType,\
+            'trust_namespace'    => $this->trustNamespace,\
+            'token_type'         => $this->tokenType,\
+            'claims'             => $claims,\
+            'cert_identity'      => $certIdentity,\
+            'sts_client_options' => $this->stsClientOptions,\
         ]);
     }
 
@@ -203,9 +228,9 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
     {
         $resolvedClaims ??= $this->resolveClaims($request);
 
-        $clientOptions = array_merge([
-            'timeout'         => 15,
-            'connect_timeout' => 5,
+        $clientOptions = array_merge([\
+            'timeout'         => 15,\
+            'connect_timeout' => 5,\
         ], $this->stsClientOptions);
 
         if (isset($runtimeOptions['proxy']) && !isset($clientOptions['proxy'])) {
@@ -225,18 +250,18 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         }
 
         if (null !== $this->cert && '' !== $this->cert) {
-            CertificateMaterializer::bindToRequestOptions(
-                $clientOptions,
-                $this->cert,
-                $this->key,
-                $this->certPassword,
-                null,
-                $this->inMemoryCert,
+            CertificateMaterializer::bindToRequestOptions(\
+                $clientOptions,\
+                $this->cert,\
+                $this->key,\
+                $this->certPassword,\
+                null,\
+                $this->inMemoryCert,\
             );
         }
 
         if (!empty($clientOptions['proxy']) && \is_string($clientOptions['proxy']) && !str_contains($clientOptions['proxy'], '://')) {
-            $clientOptions['proxy'] = 'http://'.$clientOptions['proxy'];
+            $clientOptions['proxy'] = 'http://'.$clientConfig['proxy'];
         }
 
         if (!empty($clientOptions['headers']) && \is_array($clientOptions['headers'])) {
@@ -247,91 +272,112 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $clientOptions['_gserverless_auth_applied'] = true;
 
         $sanitizedStsUrl = UpstreamHttpException::sanitizeUrl($this->stsUrl);
-        $pendingRequest  = Http::withOptions($clientOptions);
 
-        $useWsdl = null !== $this->stsWsdl
-            && ''       !== $this->stsWsdl
-            && (file_exists($this->stsWsdl) || str_starts_with($this->stsWsdl, 'http://') || str_starts_with($this->stsWsdl, 'https://'));
+        // Phase 3: Trace outbound WS-Trust SAML token exchange request
+        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+        SimpleSpan::pre($instrumentation, 'OutboundAuth/fetchWsTrustToken', [
+            'auth.sts_url' => $sanitizedStsUrl,
+            'auth.wsdl_mode' => (null !== $this->stsWsdl && '' !== $this->stsWsdl) ? 'true' : 'false',
+        ]);
 
-        if ($useWsdl) {
-            $params              = new \stdClass();
-            $params->RequestType = new \SoapVar($this->requestType, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
-            $params->TokenType   = new \SoapVar($this->tokenType, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
+        try {
+            $pendingRequest  = Http::withOptions($clientOptions);
 
-            if (!empty($resolvedClaims)) {
-                $claimsObj = new \stdClass();
-                foreach ($resolvedClaims as $claimKey => $claimVal) {
-                    if ('' !== $claimVal) {
-                        $claimsObj->{$claimKey} = new \SoapVar($claimVal, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
+            $useWsdl = null !== $this->stsWsdl\
+                && ''       !== $this->stsWsdl\
+                && (file_exists($this->stsWsdl) || str_starts_with($this->stsWsdl, 'http://') || str_starts_with($this->stsWsdl, 'https://'));
+
+            if ($useWsdl) {
+                $params              = new \stdClass();
+                $params->RequestType = new \SoapVar($this->requestType, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
+                $params->TokenType   = new \SoapVar($this->tokenType, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
+
+                if (!empty($resolvedClaims)) {
+                    $claimsObj = new \stdClass();
+                    foreach ($resolvedClaims as $claimKey => $claimVal) {
+                        if ('' !== $claimVal) {
+                            $claimsObj->{$claimKey} = new \SoapVar($claimVal, XSD_ANYTYPE, '', '', '', $this->trustNamespace);
+                        }
                     }
+                    $params->Claims = new \SoapVar($claimsObj, SOAP_ENC_OBJECT, '', '', '', $this->trustNamespace);
                 }
-                $params->Claims = new \SoapVar($claimsObj, SOAP_ENC_OBJECT, '', '', '', $this->trustNamespace);
-            }
 
-            try {
-                $soapClient = $pendingRequest->soap($this->stsWsdl, [
-                    'location'   => $this->stsUrl,
-                    'trace'      => true,
-                    'exceptions' => true,
-                ]);
-                $soapClient->{$this->stsOperation}(new \SoapVar($params, SOAP_ENC_OBJECT));
-                $rawXmlResponse = (string) $soapClient->__getLastResponse();
-            } catch (\Throwable $e) {
-                $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
-
-                throw new TokenExchangeException(
-                    message: \sprintf("[%s] SOAP %s -> STS Token Exchange Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsOperation, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
-                    code: (int) $e->getCode(),
-                    previous: null,
-                    tokenEndpoint: $sanitizedStsUrl,
-                );
-            }
-        } else {
-            $rstXml = $this->buildRstSoapEnvelope($resolvedClaims);
-
-            try {
-                $response = $pendingRequest
-                    ->withHeaders([
-                        'Content-Type' => 'text/xml; charset=utf-8',
-                        'SOAPAction'   => '"'.trim($this->soapAction, '"').'"',
-                    ])
-                    ->withBody($rstXml, 'text/xml; charset=utf-8')
-                    ->post($this->stsUrl)
-                ;
-
-                if ($response->failed()) {
+                try {
+                    $soapClient = $pendingRequest->soap($this->stsWsdl, [\
+                        'location'   => $this->stsUrl,\
+                        'trace'      => true,\
+                        'exceptions' => true,\
+                    ]);
+                    $soapClient->{$this->stsOperation}(new \SoapVar($params, SOAP_ENC_OBJECT));
+                    $rawXmlResponse = (string) $soapClient->__getLastResponse();
+                } catch (\\Throwable $e) {
                     $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
 
-                    throw new TokenExchangeException(
-                        message: \sprintf("[%s] POST -> %d %s\nURL: %s\nResponse summary:\n%s", $host, $response->status(), $response->reason(), $sanitizedStsUrl, substr($response->body(), 0, 250)),
-                        code: $response->status(),
-                        tokenEndpoint: $sanitizedStsUrl,
-                        response: $response->toPsrResponse(),
+                    throw new TokenExchangeException(\
+                        message: \sprintf(\"[%s] SOAP %s -> STS Token Exchange Error\\nURL: %s\\nResponse summary:\\n%s\", $host, $this->stsOperation, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),\
+                        code: (int) $e->getCode(),\
+                        previous: null,\
+                        tokenEndpoint: $sanitizedStsUrl,\
                     );
                 }
+            } else {
+                $rstXml = $this->buildRstSoapEnvelope($resolvedClaims);
 
-                $rawXmlResponse = $response->body();
-            } catch (TokenExchangeException $e) {
-                throw $e;
-            } catch (\Throwable $e) {
-                $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
+                try {
+                    $response = $pendingRequest\
+                        ->withHeaders([\
+                            'Content-Type' => 'text/xml; charset=utf-8',\
+                            'SOAPAction'   => '\"'.trim($this->soapAction, '\"').'\"',\
+                        ])\
+                        ->withBody($rstXml, 'text/xml; charset=utf-8')\
+                        ->post($this->stsUrl)\
+                    ;
 
-                throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> STS Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
-                    code: (int) $e->getCode(),
-                    previous: null,
-                    tokenEndpoint: $sanitizedStsUrl,
-                );
+                    if ($response->failed()) {
+                        $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
+
+                        throw new TokenExchangeException(\
+                            message: \sprintf(\"[%s] POST -> %d %s\\nURL: %s\\nResponse summary:\\n%s\", $host, $response->status(), $response->reason(), $sanitizedStsUrl, substr($response->body(), 0, 250)),\
+                            code: $response->status(),\
+                            tokenEndpoint: $sanitizedStsUrl,\
+                            response: $response->toPsrResponse(),\
+                        );
+                    }
+
+                    $rawXmlResponse = $response->body();
+                } catch (TokenExchangeException $e) {
+                    throw $e;
+                } catch (\\Throwable $e) {
+                    $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
+
+                    throw new TokenExchangeException(\
+                        message: \sprintf(\"[%s] POST -> STS Connection Error\\nURL: %s\\nResponse summary:\\n%s\", $host, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),\
+                        code: (int) $e->getCode(),\
+                        previous: null,\
+                        tokenEndpoint: $sanitizedStsUrl,\
+                    );
+                }
             }
+
+            $tokenXml  = $this->extractSecurityTokenXml($rawXmlResponse);
+            $expiresIn = $this->extractTokenExpiresIn($rawXmlResponse) ?? $this->fallbackTtl;
+
+            SimpleSpan::post([
+                'auth.ws_trust_exchange' => 'success',
+                'auth.token_expires_in' => (string) $expiresIn,
+            ]);
+
+            return [\
+                'token'      => $tokenXml,\
+                'expires_in' => $expiresIn,\
+            ];
+        } catch (\Throwable $e) {
+            SimpleSpan::post([
+                'auth.ws_trust_exchange' => 'error',
+                'auth.ws_trust_exchange_error' => $e->getMessage(),
+            ]);
+            throw $e;
         }
-
-        $tokenXml  = $this->extractSecurityTokenXml($rawXmlResponse);
-        $expiresIn = $this->extractTokenExpiresIn($rawXmlResponse) ?? $this->fallbackTtl;
-
-        return [
-            'token'      => $tokenXml,
-            'expires_in' => $expiresIn,
-        ];
     }
 
     /**
@@ -352,7 +398,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $xpath = new \DOMXPath($doc);
 
         // 1. Check WS-Trust <Lifetime><Expires>
-        $expiresNodes = $xpath->query('//*[local-name()="Lifetime"]/*[local-name()="Expires"]');
+        $expiresNodes = $xpath->query('//*[local-name()=\"Lifetime\"]/*[local-name()=\"Expires\"]');
         if (false !== $expiresNodes && $expiresNodes->length > 0) {
             $text = trim((string) $expiresNodes->item(0)?->textContent);
             if ('' !== $text) {
@@ -428,9 +474,9 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $sanitizedStsUrl = UpstreamHttpException::sanitizeUrl($this->stsUrl);
 
         if ('' === trim($rawXmlResponse)) {
-            throw new TokenExchangeException(
-                message: \sprintf('[%s] STS returned empty response body', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
-                tokenEndpoint: $sanitizedStsUrl,
+            throw new TokenExchangeException(\
+                message: \sprintf('[%s] STS returned empty response body', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),\
+                tokenEndpoint: $sanitizedStsUrl,\
             );
         }
 
@@ -441,15 +487,15 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         libxml_use_internal_errors($prevUseInternalErrors);
 
         if (!$loaded) {
-            throw new TokenExchangeException(
-                message: \sprintf('[%s] STS returned malformed XML response', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
-                tokenEndpoint: $sanitizedStsUrl,
+            throw new TokenExchangeException(\
+                message: \sprintf('[%s] STS returned malformed XML response', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),\
+                tokenEndpoint: $sanitizedStsUrl,\
             );
         }
 
         $xpath = new \DOMXPath($doc);
 
-        $requestedTokenNodes = $xpath->query('//*[local-name()="RequestedSecurityToken"]');
+        $requestedTokenNodes = $xpath->query('//*[local-name()=\"RequestedSecurityToken\"]');
         if (false !== $requestedTokenNodes && $requestedTokenNodes->length > 0) {
             $container = $requestedTokenNodes->item(0);
             if ($container instanceof \DOMNode) {
@@ -460,11 +506,11 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             }
         }
 
-        $rstrNodes = $xpath->query('//*[local-name()="RequestSecurityTokenResponse"]');
+        $rstrNodes = $xpath->query('//*[local-name()=\"RequestSecurityTokenResponse\"]');
         if (false !== $rstrNodes && $rstrNodes->length > 0) {
             $rstr = $rstrNodes->item(0);
             if ($rstr instanceof \DOMNode) {
-                $securityNodes = $xpath->query('./*[local-name()="Security"]', $rstr);
+                $securityNodes = $xpath->query('./*[local-name()=\"Security\"]', $rstr);
                 if (false !== $securityNodes && $securityNodes->length > 0) {
                     $secNode = $securityNodes->item(0);
                     if ($secNode instanceof \DOMElement) {
@@ -479,9 +525,9 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
             }
         }
 
-        throw new TokenExchangeException(
-            message: \sprintf('[%s] STS response did not contain a RequestSecurityTokenResponse or RequestedSecurityToken element', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),
-            tokenEndpoint: $sanitizedStsUrl,
+        throw new TokenExchangeException(\
+            message: \sprintf('[%s] STS response did not contain a RequestSecurityTokenResponse or RequestedSecurityToken element', parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host'),\
+            tokenEndpoint: $sanitizedStsUrl,\
         );
     }
 
@@ -554,7 +600,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $envelope = $doc->documentElement;
         $xpath    = new \DOMXPath($doc);
 
-        $headerNodes = $xpath->query('./*[local-name()="Header"]', $envelope);
+        $headerNodes = $xpath->query('./*[local-name()=\"Header\"]', $envelope);
         $headerNode  = (false !== $headerNodes && $headerNodes->length > 0) ? $headerNodes->item(0) : null;
 
         if (!$headerNode instanceof \DOMElement) {
@@ -564,7 +610,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                 ? $doc->createElementNS($envelope->namespaceURI, $headerTag)
                 : $doc->createElement($headerTag);
 
-            $bodyNodes = $xpath->query('./*[local-name()="Body"]', $envelope);
+            $bodyNodes = $xpath->query('./*[local-name()=\"Body\"]', $envelope);
             $bodyNode  = (false !== $bodyNodes && $bodyNodes->length > 0) ? $bodyNodes->item(0) : null;
 
             if ($bodyNode instanceof \DOMNode) {
@@ -581,7 +627,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         libxml_use_internal_errors($prevUseInternalErrors);
 
         if ($tokenLoaded && $tokenDoc->documentElement instanceof \DOMElement) {
-            $existingSecurityNodes = $xpath->query('./*[local-name()="Security"]', $headerNode);
+            $existingSecurityNodes = $xpath->query('./*[local-name()=\"Security\"]', $headerNode);
             if (false !== $existingSecurityNodes) {
                 foreach ($existingSecurityNodes as $existingSec) {
                     $headerNode->removeChild($existingSec);

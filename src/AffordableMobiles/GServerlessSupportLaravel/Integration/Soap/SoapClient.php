@@ -11,11 +11,13 @@ use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exception
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Soap\Exceptions\SoapTransportException;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use GuzzleHttp\Psr7\Message;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 
 class SoapClient extends \SoapClient
 {
@@ -103,7 +105,8 @@ class SoapClient extends \SoapClient
         string $action,
         int $version,
         bool|int $oneWay = false,
-    ): ?string {
+    ): ?string {\n        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+
         $contentType               = $this->resolveContentType($action, $version);
         $headers                   = $this->resolveHeaders($action, $version, $contentType);
         $this->lastResolvedHeaders = $headers;
@@ -115,10 +118,27 @@ class SoapClient extends \SoapClient
 
         $this->lastRequestBody = $request;
 
+        // Phase 3: Trace SOAP endpoint requests using SimpleSpan
+        $unprefixedAction = str_contains($action, '#') ? substr($action, (int) strpos($action, '#') + 1) : $action;
+        if ('' === $unprefixedAction) {
+            $unprefixedAction = 'call';
+        }
+
+        SimpleSpan::pre($instrumentation, 'SoapClient/'.$unprefixedAction, [
+            'rpc.system' => 'soap',
+            'rpc.method' => $action,
+            'soap.version' => (SOAP_1_2 === $version ? '1.2' : '1.1'),
+            'soap.location' => UpstreamHttpException::sanitizeUrl($location),
+        ]);
+
         try {
             $response = $pendingRequest->send('POST', $location);
         } catch (ConnectionException $e) {
             $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
+            SimpleSpan::post([
+                'soap.status' => 'error',
+                'soap.error' => $e->getMessage(),
+            ]);
 
             throw new SoapTransportException(
                 \sprintf('Could not connect to SOAP host [%s]: %s', $host, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
@@ -127,6 +147,10 @@ class SoapClient extends \SoapClient
             );
         } catch (\Throwable $e) {
             $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
+            SimpleSpan::post([
+                'soap.status' => 'error',
+                'soap.error' => $e->getMessage(),
+            ]);
 
             throw new SoapTransportException(
                 \sprintf('SOAP request to [%s] failed: %s', $host, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
@@ -139,6 +163,11 @@ class SoapClient extends \SoapClient
         $this->recordWireMetadata($response, $location);
 
         if ((bool) $oneWay) {
+            SimpleSpan::post([
+                'soap.status' => 'success',
+                'soap.response_status_code' => (string) $response->status(),
+                'soap.one_way' => 'true',
+            ]);
             return '';
         }
 
@@ -147,18 +176,32 @@ class SoapClient extends \SoapClient
 
         // 2xx Success: return XML payload to ext-soap engine
         if ($response->successful()) {
+            SimpleSpan::post([
+                'soap.status' => 'success',
+                'soap.response_status_code' => (string) $status,
+            ]);
             return $body;
         }
 
         // SOAP Fault Envelope on HTTP 500 (or 400 in SOAP 1.2):
         // Return body so ext-soap parses the fault and throws a typed \SoapFault
         if ($this->isSoapFaultXml($body)) {
+            SimpleSpan::post([
+                'soap.status' => 'soap_fault',
+                'soap.response_status_code' => (string) $status,
+            ]);
             return $body;
         }
 
         // Non-SOAP error response (e.g. HTML 502/503/504 gateway crash, 401/403 auth rejection)
         $host    = parse_url($location, PHP_URL_HOST)                    ?? 'unknown-host';
         $summary = Message::bodySummary($response->toPsrResponse(), 250) ?? 'No response body';
+
+        SimpleSpan::post([
+            'soap.status' => 'error',
+            'soap.response_status_code' => (string) $status,
+            'soap.error' => $summary,
+        ]);
 
         throw new SoapTransportException(
             \sprintf('[%s] SOAP request failed with HTTP %d %s: %s', $host, $status, $response->reason(), $summary),
@@ -604,9 +647,24 @@ class SoapClient extends \SoapClient
                 );
             }
 
+            // Phase 3: Trace remote WSDL loading request
+            $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+            SimpleSpan::pre($instrumentation, 'SoapClient/resolveWsdl', [
+                'soap.wsdl_url' => UpstreamHttpException::sanitizeUrl($wsdlUrl),
+                'soap.wsdl_cache_key' => $hash,
+            ]);
+
             try {
                 $response = $request->get($wsdlUrl);
+                SimpleSpan::post([
+                    'soap.wsdl_load' => 'success',
+                    'soap.wsdl_status_code' => (string) $response->status(),
+                ]);
             } catch (\Throwable $e) {
+                SimpleSpan::post([
+                    'soap.wsdl_load' => 'error',
+                    'soap.wsdl_error' => $e->getMessage(),
+                ]);
                 throw new \SoapFault(
                     'WSDL',
                     \sprintf('Failed to load WSDL from [%s]: %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), UpstreamHttpException::sanitizeTextUrls($e->getMessage()))
@@ -621,7 +679,7 @@ class SoapClient extends \SoapClient
 
             // Rewrite relative schemaLocation and location attributes in <import> and <include>
             $body = (string) preg_replace_callback(
-                '/(<(?:[a-zA-Z0-9_-]+:)?(?:import|include)\b[^>]*\b(?:schemaLocation|location)=["\'])([^"\']+)(["\'])/i',
+                '/(<(?:[a-zA-Z0-9_-]+:)?(?:import|include)\b[^>]*\b(?:schemaLocation|location)=[\"\\'])([^\"\\']+)([\"\\'])/i',
                 function (array $matches) use ($wsdlUrl): string {
                     $resolved = $this->resolveRelativeUrl($wsdlUrl, $matches[2]);
 

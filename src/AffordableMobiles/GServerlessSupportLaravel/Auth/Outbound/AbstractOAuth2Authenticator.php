@@ -10,6 +10,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\TokenExchangeExce
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\TokenCache;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Psr7\Message;
@@ -18,6 +19,7 @@ use Illuminate\Http\Client\Factory as HttpClientFactory;
 use Illuminate\Http\Client\RequestException as LaravelRequestException;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
+use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 
@@ -52,12 +54,31 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         $cacheKey           = $this->resolveEffectiveCacheKey($options);
         $this->lastCacheKey = $cacheKey;
 
-        $token = TokenCache::remember(
-            $cacheKey,
-            fn (): array => $this->fetchToken($options),
-            $this->fallbackTtl,
-            $this->bufferSeconds,
-        );
+        // Phase 3: Track token cache lookup hit vs miss
+        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+        $cachedToken     = TokenCache::store()->get($cacheKey);
+        $cacheHit        = (null !== $cachedToken && '' !== $cachedToken);
+
+        SimpleSpan::pre($instrumentation, 'OutboundAuth/resolveToken', [
+            'auth.token_cache_hit' => $cacheHit ? 'true' : 'false',
+            'auth.token_url' => UpstreamHttpException::sanitizeUrl($this->tokenUrl),
+        ]);
+
+        try {
+            $token = TokenCache::remember(
+                $cacheKey,
+                fn (): array => $this->fetchToken($options),
+                $this->fallbackTtl,
+                $this->bufferSeconds,
+            );
+            SimpleSpan::post(['auth.resolve_status' => 'success']);
+        } catch (\Throwable $e) {
+            SimpleSpan::post([
+                'auth.resolve_status' => 'error',
+                'auth.resolve_error' => $e->getMessage(),
+            ]);
+            throw $e;
+        }
 
         $authValue = '' !== $this->tokenType ? $this->tokenType.' '.$token : $token;
         $request   = $request->withHeader($this->headerName, $authValue);
@@ -119,18 +140,18 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
             ? $runtimeOptions['curl']
             : [];
 
-        $authIdentity = [
-            'token_response_key'    => 'access_token' !== $this->tokenResponseKey ? $this->tokenResponseKey : null,
-            'token_client_auth'     => $this->tokenClientOptions['auth']    ?? null,
-            'token_client_headers'  => $this->tokenClientOptions['headers'] ?? null,
-            'token_client_query'    => $this->tokenClientOptions['query']   ?? null,
-            'token_client_cert'     => $this->tokenClientOptions['cert']    ?? null,
-            'token_client_ssl_key'  => $this->tokenClientOptions['ssl_key'] ?? null,
-            'token_client_curl'     => $tokenCurl,
-            'runtime_cert'          => $runtimeOptions['cert']    ?? null,
-            'runtime_ssl_key'       => $runtimeOptions['ssl_key'] ?? null,
-            'runtime_curl_cert'     => \defined('CURLOPT_SSLCERT_BLOB') ? ($runtimeCurl[CURLOPT_SSLCERT_BLOB] ?? null) : null,
-            'runtime_curl_key'      => \defined('CURLOPT_SSLKEY_BLOB') ? ($runtimeCurl[CURLOPT_SSLKEY_BLOB] ?? null) : null,
+        $authIdentity = [\
+            'token_response_key'    => 'access_token' !== $this->tokenResponseKey ? $this->tokenResponseKey : null,\
+            'token_client_auth'     => $this->tokenClientOptions['auth']    ?? null,\
+            'token_client_headers'  => $this->tokenClientOptions['headers'] ?? null,\
+            'token_client_query'    => $this->tokenClientOptions['query']   ?? null,\
+            'token_client_cert'     => $this->tokenClientOptions['cert']    ?? null,\
+            'token_client_ssl_key'  => $this->tokenClientOptions['ssl_key'] ?? null,\
+            'token_client_curl'     => $tokenCurl,\
+            'runtime_cert'          => $runtimeOptions['cert']    ?? null,\
+            'runtime_ssl_key'       => $runtimeOptions['ssl_key'] ?? null,\
+            'runtime_curl_cert'     => \defined('CURLOPT_SSLCERT_BLOB') ? ($runtimeCurl[CURLOPT_SSLCERT_BLOB] ?? null) : null,\
+            'runtime_curl_key'      => \defined('CURLOPT_SSLKEY_BLOB') ? ($runtimeCurl[CURLOPT_SSLKEY_BLOB] ?? null) : null,\
         ];
 
         $filtered = array_filter($authIdentity, static fn (mixed $v): bool => null !== $v && [] !== $v && '' !== $v);
@@ -163,8 +184,8 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         $requestOptions = [];
 
         if ('client_secret_basic' === $authMethod) {
-            $requestOptions['headers'] = [
-                'Authorization' => $this->buildBasicAuthHeader($clientId, $clientSecret),
+            $requestOptions['headers'] = [\
+                'Authorization' => $this->buildBasicAuthHeader($clientId, $clientSecret),\
             ];
             $requestOptions['form_params'] = $params;
         } elseif ('client_secret_json' === $authMethod) {
@@ -194,10 +215,10 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
      */
     protected function executeTokenRequest(array $requestOptions, array $runtimeOptions = []): array
     {
-        $clientConfig = array_merge([
-            'timeout'         => 10,
-            'connect_timeout' => 5,
-            'http_errors'     => true,
+        $clientConfig = array_merge([\
+            'timeout'         => 10,\
+            'connect_timeout' => 5,\
+            'http_errors'     => true,\
         ], $this->tokenClientOptions);
 
         if (isset($runtimeOptions['proxy']) && !isset($clientConfig['proxy'])) {
@@ -236,92 +257,111 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
 
         $sanitizedTokenUrl = UpstreamHttpException::sanitizeUrl($this->tokenUrl);
 
-        $http = class_exists(Http::class) && null !== Facade::getFacadeApplication()
-            ? Http::getFacadeRoot()
-            : null;
+        // Phase 3: Trace outbound token exchange wire request
+        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+        SimpleSpan::pre($instrumentation, 'OutboundAuth/fetchToken', [
+            'auth.token_url' => $sanitizedTokenUrl,
+        ]);
 
-        if ($http instanceof HttpClientFactory) {
-            $pendingRequest = $http->withOptions(array_merge($clientConfig, [
-                '_gserverless_auth_applied' => true,
-            ]));
+        try {
+            $http = class_exists(Http::class) && null !== Facade::getFacadeApplication()
+                ? Http::getFacadeRoot()
+                : null;
 
-            if (isset($requestOptions['form_params'])) {
-                $pendingRequest = $pendingRequest->asForm();
-            } elseif (isset($requestOptions['json'])) {
-                $pendingRequest = $pendingRequest->asJson();
-            }
+            if ($http instanceof HttpClientFactory) {
+                $pendingRequest = $http->withOptions(array_merge($clientConfig, [\
+                    '_gserverless_auth_applied' => true,\
+                ]));
 
-            if (!empty($requestOptions['headers']) && \is_array($requestOptions['headers'])) {
-                $pendingRequest = $pendingRequest->withHeaders($requestOptions['headers']);
-                unset($requestOptions['headers']);
-            }
-
-            try {
-                $response = $pendingRequest->send('POST', $this->tokenUrl, $requestOptions);
-                if ($response->failed()) {
-                    $this->handleTokenErrorResponse($response->toPsrResponse());
+                if (isset($requestOptions['form_params'])) {
+                    $pendingRequest = $pendingRequest->asForm();
+                } elseif (isset($requestOptions['json'])) {
+                    $pendingRequest = $pendingRequest->asJson();
                 }
-                $psrResponse = $response->toPsrResponse();
-            } catch (TokenExchangeException $e) {
-                throw $e;
-            } catch (BadResponseException $e) {
-                $this->handleTokenErrorResponse($e->getResponse());
-            } catch (LaravelRequestException $e) {
-                $this->handleTokenErrorResponse($e->response->toPsrResponse());
-            } catch (\Throwable $e) {
-                $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
-                UpstreamHttpException::sanitizeExceptionChain($e, true);
 
-                throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
-                    code: (int) $e->getCode(),
-                    previous: $e,
-                    tokenEndpoint: $sanitizedTokenUrl,
+                if (!empty($requestOptions['headers']) && \is_array($requestOptions['headers'])) {
+                    $pendingRequest = $pendingRequest->withHeaders($requestOptions['headers']);
+                    unset($requestOptions['headers']);
+                }
+
+                try {
+                    $response = $pendingRequest->send('POST', $this->tokenUrl, $requestOptions);
+                    if ($response->failed()) {
+                        $this->handleTokenErrorResponse($response->toPsrResponse());
+                    }
+                    $psrResponse = $response->toPsrResponse();
+                } catch (TokenExchangeException $e) {
+                    throw $e;
+                } catch (BadResponseException $e) {
+                    $this->handleTokenErrorResponse($e->getResponse());
+                } catch (LaravelRequestException $e) {
+                    $this->handleTokenErrorResponse($e->response->toPsrResponse());
+                } catch (\Throwable $e) {
+                    $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
+                    UpstreamHttpException::sanitizeExceptionChain($e, true);
+
+                    throw new TokenExchangeException(\
+                        message: \sprintf(\"[%s] POST -> Connection Error\\nURL: %s\\nResponse summary:\\n%s\", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),\
+                        code: (int) $e->getCode(),\
+                        previous: $e,\
+                        tokenEndpoint: $sanitizedTokenUrl,\
+                    );
+                }
+            } else {
+                $client = new GuzzleClient(array_merge($clientConfig, [\
+                    '_gserverless_auth_applied' => true,\
+                ]));
+
+                try {
+                    $psrResponse = $client->post($this->tokenUrl, $requestOptions);
+                    if ($psrResponse->getStatusCode() >= 400) {
+                        $this->handleTokenErrorResponse($psrResponse);
+                    }
+                } catch (TokenExchangeException $e) {
+                    throw $e;
+                } catch (BadResponseException $e) {
+                    $this->handleTokenErrorResponse($e->getResponse());
+                } catch (\Throwable $e) {
+                    $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
+                    UpstreamHttpException::sanitizeExceptionChain($e, true);
+
+                    throw new TokenExchangeException(\
+                        message: \sprintf(\"[%s] POST -> Connection Error\\nURL: %s\\nResponse summary:\\n%s\", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),\
+                        code: (int) $e->getCode(),\
+                        previous: $e,\
+                        tokenEndpoint: $sanitizedTokenUrl,\
+                    );
+                }
+            }
+
+            $body = (string) $psrResponse->getBody();
+            $data = json_decode($body, true);
+
+            $token = \is_array($data) ? data_get($data, $this->tokenResponseKey) : null;
+
+            if (empty($token) || !\is_string($token)) {
+                $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
+
+                throw new TokenExchangeException(\
+                    message: \sprintf(\"[%s] POST -> 200 OK\\nURL: %s\\nResponse summary:\\nMissing token response key [%s]\", $host, $sanitizedTokenUrl, $this->tokenResponseKey),\
+                    tokenEndpoint: $sanitizedTokenUrl,\
+                    response: $psrResponse,\
                 );
             }
-        } else {
-            $client = new GuzzleClient(array_merge($clientConfig, [
-                '_gserverless_auth_applied' => true,
-            ]));
 
-            try {
-                $psrResponse = $client->post($this->tokenUrl, $requestOptions);
-                if ($psrResponse->getStatusCode() >= 400) {
-                    $this->handleTokenErrorResponse($psrResponse);
-                }
-            } catch (TokenExchangeException $e) {
-                throw $e;
-            } catch (BadResponseException $e) {
-                $this->handleTokenErrorResponse($e->getResponse());
-            } catch (\Throwable $e) {
-                $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
-                UpstreamHttpException::sanitizeExceptionChain($e, true);
+            SimpleSpan::post([
+                'auth.token_exchange' => 'success',
+                'auth.response_status_code' => $psrResponse->getStatusCode(),
+            ]);
 
-                throw new TokenExchangeException(
-                    message: \sprintf("[%s] POST -> Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedTokenUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
-                    code: (int) $e->getCode(),
-                    previous: $e,
-                    tokenEndpoint: $sanitizedTokenUrl,
-                );
-            }
+            return $data;
+        } catch (\Throwable $e) {
+            SimpleSpan::post([
+                'auth.token_exchange' => 'error',
+                'auth.token_exchange_error' => $e->getMessage(),
+            ]);
+            throw $e;
         }
-
-        $body = (string) $psrResponse->getBody();
-        $data = json_decode($body, true);
-
-        $token = \is_array($data) ? data_get($data, $this->tokenResponseKey) : null;
-
-        if (empty($token) || !\is_string($token)) {
-            $host = parse_url($this->tokenUrl, PHP_URL_HOST) ?? 'unknown-host';
-
-            throw new TokenExchangeException(
-                message: \sprintf("[%s] POST -> 200 OK\nURL: %s\nResponse summary:\nMissing token response key [%s]", $host, $sanitizedTokenUrl, $this->tokenResponseKey),
-                tokenEndpoint: $sanitizedTokenUrl,
-                response: $psrResponse,
-            );
-        }
-
-        return $data;
     }
 
     /**
@@ -350,19 +390,19 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         $message = \sprintf("%s\n%s\nResponse summary:\n%s", $firstLine, $urlLine, $summary);
 
         if (401 === $status || 'invalid_client' === $error) {
-            throw new InvalidClientCredentialsException(
-                message: $message,
-                code: $status,
-                tokenEndpoint: $sanitizedTokenUrl,
-                response: $response,
+            throw new InvalidClientCredentialsException(\
+                message: $message,\
+                code: $status,\
+                tokenEndpoint: $sanitizedTokenUrl,\
+                response: $response,\
             );
         }
 
-        throw new TokenExchangeException(
-            message: $message,
-            code: $status,
-            tokenEndpoint: $sanitizedTokenUrl,
-            response: $response,
+        throw new TokenExchangeException(\
+            message: $message,\
+            code: $status,\
+            tokenEndpoint: $sanitizedTokenUrl,\
+            response: $response,\
         );
     }
 }

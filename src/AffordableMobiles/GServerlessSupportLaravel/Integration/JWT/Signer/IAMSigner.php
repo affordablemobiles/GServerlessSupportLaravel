@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use Google\Auth\ApplicationDefaultCredentials;
 use GuzzleHttp\Client as GuzzleClient;
 use Illuminate\Http\Client\Factory as HttpClientFactory;
@@ -13,6 +14,7 @@ use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Lcobucci\JWT\Signer;
 use Lcobucci\JWT\Signer\Key;
+use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 
 if (!interface_exists(Signer::class)) {
     require_once __DIR__.'/../../../../../lcobucci_stubs.php';
@@ -155,6 +157,11 @@ class IAMSigner implements JwtSignerInterface, Signer
             throw new SigningException('IAMSigner requires a non-empty service account email');
         }
 
+        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+        SimpleSpan::pre($instrumentation, 'IAMSigner/signBlob', [
+            'gcp.iam.service_account' => $serviceAccount,
+        ]);
+
         try {
             $http = class_exists(Http::class) && null !== Facade::getFacadeApplication()
                 ? Http::getFacadeRoot()
@@ -221,10 +228,20 @@ class IAMSigner implements JwtSignerInterface, Signer
                 throw new SigningException('Failed to base64-decode signedBlob from IAM signBlob API');
             }
 
+            SimpleSpan::post(['gcp.iam.status' => 'success']);
+
             return $decoded;
         } catch (SigningException $e) {
+            SimpleSpan::post([
+                'gcp.iam.status' => 'error',
+                'gcp.iam.error'  => $e->getMessage(),
+            ]);
             throw $e;
         } catch (\Throwable $e) {
+            SimpleSpan::post([
+                'gcp.iam.status' => 'error',
+                'gcp.iam.error'  => $e->getMessage(),
+            ]);
             throw new SigningException(
                 \sprintf('Google IAM signBlob failed for service account [%s]: %s', $serviceAccount, $e->getMessage()),
                 (int) $e->getCode(),

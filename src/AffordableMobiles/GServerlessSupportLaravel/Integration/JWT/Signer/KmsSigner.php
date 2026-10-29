@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use Google\Cloud\Kms\V1\AsymmetricSignRequest;
 use Google\Cloud\Kms\V1\Client\KeyManagementServiceClient;
 use Google\Cloud\Kms\V1\Digest;
+use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 
 class KmsSigner implements JwtSignerInterface
 {
@@ -49,6 +51,12 @@ class KmsSigner implements JwtSignerInterface
             throw new SigningException(\sprintf('Unsupported Cloud KMS JWT signing algorithm [%s]', $this->algorithm));
         }
 
+        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+        SimpleSpan::pre($instrumentation, 'KmsSigner/asymmetricSign', [
+            'gcp.kms.key_version' => $this->keyVersionName,
+            'jwt.alg'             => $algo,
+        ]);
+
         try {
             $client = $this->kmsClient ?? new KeyManagementServiceClient();
 
@@ -57,12 +65,23 @@ class KmsSigner implements JwtSignerInterface
                 ->setDigest($digest)
             ;
 
-            $response = $client->asymmetricSign($request);
+            $response  = $client->asymmetricSign($request);
+            $signature = $response->getSignature();
 
-            return $response->getSignature();
+            SimpleSpan::post(['gcp.kms.status' => 'success']);
+
+            return $signature;
         } catch (SigningException $e) {
+            SimpleSpan::post([
+                'gcp.kms.status' => 'error',
+                'gcp.kms.error'  => $e->getMessage(),
+            ]);
             throw $e;
         } catch (\Throwable $e) {
+            SimpleSpan::post([
+                'gcp.kms.status' => 'error',
+                'gcp.kms.error'  => $e->getMessage(),
+            ]);
             throw new SigningException(
                 \sprintf('Google Cloud KMS asymmetricSign failed for key [%s]: %s', $this->keyVersionName, $e->getMessage()),
                 (int) $e->getCode(),

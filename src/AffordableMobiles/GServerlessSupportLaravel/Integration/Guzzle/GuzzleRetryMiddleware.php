@@ -38,49 +38,49 @@ class GuzzleRetryMiddleware
     /**
      * @var array<string,mixed>
      */
-    private $defaultOptions = [\
-        // Retry enabled.  Toggle retry on or off per request\
-        'retry_enabled' => true,\
-\
-        // Default connect_timeout\
-        'connect_timeout' => 2,\
-\
-        // If server doesn't provide a Retry-After header, then set a default back-off delay\
-        // NOTE: This can either be a float, or it can be a callable that returns a (accepts count and response|null)\
-        'default_retry_multiplier' => 1.5,\
-\
-        // Set a maximum number of attempts per request\
-        'max_retry_attempts' => 4,\
-\
-        // Maximum structural timeout before we give up\
-        'give_up_after_secs' => 10,\
-\
-        // Set to true to retry only if the HTTP Retry-After header is specified\
-        'retry_only_if_retry_after_header' => false,\
-\
-        // Only retry when status is equal to these response codes\
-        'retry_on_status' => ['503', '429'],\
-\
-        // Callback to trigger before delay occurs (accepts count, delay, request, response, options)\
-        'on_retry_callback' => null,\
-\
-        // Retry on connect timeout?\
-        'retry_on_timeout' => true,\
-\
-        // Add the number of retries to an X-Header\
-        'expose_retry_header' => false,\
-\
-        // The header key\
-        'retry_header' => self::DEFAULT_RETRY_HEADER,\
-\
-        // The retry after header key\
-        'retry_after_header' => self::RETRY_AFTER_HEADER,\
-\
-        // Date format\
-        'retry_after_date_format' => self::DATE_FORMAT,\
-\
-        // Function to use instead of usleep\
-        'sleep_function' => 'usleep',\
+    private $defaultOptions = [
+        // Retry enabled.  Toggle retry on or off per request
+        'retry_enabled' => true,
+
+        // Default connect_timeout
+        'connect_timeout' => 2,
+
+        // If server doesn't provide a Retry-After header, then set a default back-off delay
+        // NOTE: This can either be a float, or it can be a callable that returns a (accepts count and response|null)
+        'default_retry_multiplier' => 1.5,
+
+        // Set a maximum number of attempts per request
+        'max_retry_attempts' => 4,
+
+        // Maximum structural timeout before we give up
+        'give_up_after_secs' => 10,
+
+        // Set to true to retry only if the HTTP Retry-After header is specified
+        'retry_only_if_retry_after_header' => false,
+
+        // Only retry when status is equal to these response codes
+        'retry_on_status' => ['503', '429'],
+
+        // Callback to trigger before delay occurs (accepts count, delay, request, response, options)
+        'on_retry_callback' => null,
+
+        // Retry on connect timeout?
+        'retry_on_timeout' => true,
+
+        // Add the number of retries to an X-Header
+        'expose_retry_header' => false,
+
+        // The header key
+        'retry_header' => self::DEFAULT_RETRY_HEADER,
+
+        // The retry after header key
+        'retry_after_header' => self::RETRY_AFTER_HEADER,
+
+        // Date format
+        'retry_after_date_format' => self::DATE_FORMAT,
+
+        // Function to use instead of usleep
+        'sleep_function' => 'usleep',
     ];
 
     /**
@@ -380,20 +380,20 @@ class GuzzleRetryMiddleware
         // Phase 3: Trace exponential backoff sleep delay as active sub-span
         $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
         SimpleSpan::pre($instrumentation, 'GuzzleRetryMiddleware/backoff', [
-            'http.retry_count' => (string) $options['retry_count'],
-            'http.retry_delay_ms' => (string) round($delayTimeout / 1000, 2),
+            'http.retry_count'       => (string) $options['retry_count'],
+            'http.retry_delay_ms'    => (string) round($delayTimeout / 1000, 2),
             'http.retry_status_code' => $response ? (string) $response->getStatusCode() : 'timeout',
         ]);
 
         // Callback?
         $callback = $options['on_retry_callback'] ?? [$this, 'onRetry'];
         if (\is_callable($callback)) {
-            ($callback)(\
-                (int) $options['retry_count'],\
-                $delayTimeout,\
-                $request,\
-                $options,\
-                $response,\
+            ($callback)(
+                (int) $options['retry_count'],
+                $delayTimeout,
+                $request,
+                $options,
+                $response,
             );
         }
 
@@ -415,17 +415,17 @@ class GuzzleRetryMiddleware
     {
         $sanitizedUri = UpstreamHttpException::sanitizeUrl((string) $request->getUri());
 
-        Log::info(\sprintf(\
-            'GuzzleRetryMiddleware Triggered: Request for %s %s failed, retry [%s/%s] in %ss',\
-            $request->getMethod(),\
-            $sanitizedUri,\
-            $retryCount,\
-            $options['max_retry_attempts'],\
-            round(((float) $delay) / 1e6, 2)\
-        ), [\
-            'method' => $request->getMethod(),\
-            'uri'    => $sanitizedUri,\
-            'status' => empty($response) ? null : $response->getStatusCode(),\
+        Log::info(\sprintf(
+            'GuzzleRetryMiddleware Triggered: Request for %s %s failed, retry [%s/%s] in %ss',
+            $request->getMethod(),
+            $sanitizedUri,
+            $retryCount,
+            $options['max_retry_attempts'],
+            round(((float) $delay) / 1e6, 2)
+        ), [
+            'method' => $request->getMethod(),
+            'uri'    => $sanitizedUri,
+            'status' => empty($response) ? null : $response->getStatusCode(),
         ]);
     }
 

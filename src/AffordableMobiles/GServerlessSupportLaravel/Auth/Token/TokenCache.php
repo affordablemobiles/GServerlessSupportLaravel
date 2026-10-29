@@ -29,6 +29,20 @@ class TokenCache
     }
 
     /**
+     * Check whether a non-empty token is currently present in the instance-scoped cache.
+     */
+    public static function has(string $key): bool
+    {
+        try {
+            $cached = self::store()->get($key);
+
+            return null !== $cached && '' !== $cached;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
      * Recursively normalize parameters into a deterministic, safely serializable structure
      * (sorting associative arrays and converting Closures/objects into stable fingerprints).
      */

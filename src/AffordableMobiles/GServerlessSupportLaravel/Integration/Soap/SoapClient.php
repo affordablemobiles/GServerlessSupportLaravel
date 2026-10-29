@@ -79,13 +79,15 @@ class SoapClient extends \SoapClient
         $options['trace']      ??= true;
         $options['exceptions'] ??= true;
 
-        // Configure serverless WSDL caching in tmpfs by default
+        // Configure per-client WSDL cache option without mutating process-wide ini_set settings
         $this->configureWsdlCache($options);
 
         // Intercept remote WSDL URLs and fetch via HTTP client (inheriting auth, mTLS, timeouts, and options)
         if (null !== $wsdl && (str_starts_with($wsdl, 'http://') || str_starts_with($wsdl, 'https://'))) {
             $wsdl = $this->resolveRemoteWsdl($wsdl, $options);
         }
+
+        unset($options['materialize_imports']);
 
         parent::__construct($wsdl, $options);
     }
@@ -105,7 +107,8 @@ class SoapClient extends \SoapClient
         string $action,
         int $version,
         bool|int $oneWay = false,
-    ): ?string {\n        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
+    ): ?string {
+        $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
 
         $contentType               = $this->resolveContentType($action, $version);
         $headers                   = $this->resolveHeaders($action, $version, $contentType);
@@ -125,9 +128,9 @@ class SoapClient extends \SoapClient
         }
 
         SimpleSpan::pre($instrumentation, 'SoapClient/'.$unprefixedAction, [
-            'rpc.system' => 'soap',
-            'rpc.method' => $action,
-            'soap.version' => (SOAP_1_2 === $version ? '1.2' : '1.1'),
+            'rpc.system'    => 'soap',
+            'rpc.method'    => $action,
+            'soap.version'  => (SOAP_1_2 === $version ? '1.2' : '1.1'),
             'soap.location' => UpstreamHttpException::sanitizeUrl($location),
         ]);
 
@@ -137,7 +140,7 @@ class SoapClient extends \SoapClient
             $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
             SimpleSpan::post([
                 'soap.status' => 'error',
-                'soap.error' => $e->getMessage(),
+                'soap.error'  => $e->getMessage(),
             ]);
 
             throw new SoapTransportException(
@@ -149,7 +152,7 @@ class SoapClient extends \SoapClient
             $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
             SimpleSpan::post([
                 'soap.status' => 'error',
-                'soap.error' => $e->getMessage(),
+                'soap.error'  => $e->getMessage(),
             ]);
 
             throw new SoapTransportException(
@@ -164,10 +167,11 @@ class SoapClient extends \SoapClient
 
         if ((bool) $oneWay) {
             SimpleSpan::post([
-                'soap.status' => 'success',
+                'soap.status'               => 'success',
                 'soap.response_status_code' => (string) $response->status(),
-                'soap.one_way' => 'true',
+                'soap.one_way'              => 'true',
             ]);
+
             return '';
         }
 
@@ -177,9 +181,10 @@ class SoapClient extends \SoapClient
         // 2xx Success: return XML payload to ext-soap engine
         if ($response->successful()) {
             SimpleSpan::post([
-                'soap.status' => 'success',
+                'soap.status'               => 'success',
                 'soap.response_status_code' => (string) $status,
             ]);
+
             return $body;
         }
 
@@ -187,9 +192,10 @@ class SoapClient extends \SoapClient
         // Return body so ext-soap parses the fault and throws a typed \SoapFault
         if ($this->isSoapFaultXml($body)) {
             SimpleSpan::post([
-                'soap.status' => 'soap_fault',
+                'soap.status'               => 'soap_fault',
                 'soap.response_status_code' => (string) $status,
             ]);
+
             return $body;
         }
 
@@ -198,9 +204,9 @@ class SoapClient extends \SoapClient
         $summary = Message::bodySummary($response->toPsrResponse(), 250) ?? 'No response body';
 
         SimpleSpan::post([
-            'soap.status' => 'error',
+            'soap.status'               => 'error',
             'soap.response_status_code' => (string) $status,
-            'soap.error' => $summary,
+            'soap.error'                => $summary,
         ]);
 
         throw new SoapTransportException(
@@ -578,7 +584,7 @@ class SoapClient extends \SoapClient
     }
 
     /**
-     * Configure WSDL caching directory in tmpfs.
+     * Configure per-instance WSDL caching option and ensure the tmpfs directory exists.
      *
      * @param array<string,mixed> $options
      */
@@ -594,30 +600,31 @@ class SoapClient extends \SoapClient
                 @mkdir($dir, 0o700, true);
             }
 
-            @ini_set('soap.wsdl_cache_dir', $dir);
             $defaultCache          = \defined('WSDL_CACHE_BOTH') ? WSDL_CACHE_BOTH : 3;
             $options['cache_wsdl'] ??= $defaultCache;
-
-            $cacheNone = \defined('WSDL_CACHE_NONE') ? WSDL_CACHE_NONE : 0;
-            if ($options['cache_wsdl'] !== $cacheNone) {
-                @ini_set('soap.wsdl_cache_enabled', '1');
-            }
         } catch (\Throwable) {
             // Ignore cache directory failure
         }
     }
 
     /**
-     * Download and cache remote WSDL via HTTP client (inheriting proxy, auth, and retries).
+     * Download and cache remote WSDL (and any nested XSD/WSDL imports when materialize_imports is enabled)
+     * via the HTTP client (inheriting proxy, auth, mTLS, and retries).
      *
-     * @param array<string,mixed> $options
+     * @param array<string,mixed>  $options
+     * @param array<string,string> $visited
      */
-    protected function resolveRemoteWsdl(string $wsdlUrl, array $options): string
+    protected function resolveRemoteWsdl(string $wsdlUrl, array $options, array &$visited = [], int $depth = 0): string
     {
-        $cacheNone = \defined('WSDL_CACHE_NONE') ? WSDL_CACHE_NONE : 0;
-        $useCache  = ($options['cache_wsdl'] ?? 3) !== $cacheNone;
+        if (isset($visited[$wsdlUrl])) {
+            return $visited[$wsdlUrl];
+        }
 
-        $hash    = hash('sha256', $wsdlUrl);
+        $cacheNone          = \defined('WSDL_CACHE_NONE') ? WSDL_CACHE_NONE : 0;
+        $useCache           = ($options['cache_wsdl'] ?? 3) !== $cacheNone;
+        $materializeImports = !empty($options['materialize_imports']);
+
+        $hash    = hash('sha256', $wsdlUrl.($materializeImports ? ':local' : ''));
         $baseDir = (string) config('gserverlesssupport.system_cache_path', CertificateMaterializer::DEFAULT_SYSTEM_CACHE_PATH);
         $dir     = $baseDir.'/wsdl';
 
@@ -625,7 +632,10 @@ class SoapClient extends \SoapClient
             @mkdir($dir, 0o700, true);
         }
 
-        $cachedFile = $dir.'/wsdl_'.$hash.'.wsdl';
+        $ext               = $depth > 0 ? '.xsd' : '.wsdl';
+        $prefix            = $depth > 0 ? 'xsd_' : 'wsdl_';
+        $cachedFile        = $dir.'/'.$prefix.$hash.$ext;
+        $visited[$wsdlUrl] = $cachedFile;
 
         if (!$useCache || !file_exists($cachedFile)) {
             $request = $this->buildPendingRequest();
@@ -650,19 +660,20 @@ class SoapClient extends \SoapClient
             // Phase 3: Trace remote WSDL loading request
             $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
             SimpleSpan::pre($instrumentation, 'SoapClient/resolveWsdl', [
-                'soap.wsdl_url' => UpstreamHttpException::sanitizeUrl($wsdlUrl),
+                'soap.wsdl_url'       => UpstreamHttpException::sanitizeUrl($wsdlUrl),
                 'soap.wsdl_cache_key' => $hash,
+                'soap.wsdl_depth'     => (string) $depth,
             ]);
 
             try {
                 $response = $request->get($wsdlUrl);
                 SimpleSpan::post([
-                    'soap.wsdl_load' => 'success',
+                    'soap.wsdl_load'        => 'success',
                     'soap.wsdl_status_code' => (string) $response->status(),
                 ]);
             } catch (\Throwable $e) {
                 SimpleSpan::post([
-                    'soap.wsdl_load' => 'error',
+                    'soap.wsdl_load'  => 'error',
                     'soap.wsdl_error' => $e->getMessage(),
                 ]);
                 throw new \SoapFault(
@@ -675,13 +686,27 @@ class SoapClient extends \SoapClient
                 throw new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status()));
             }
 
-            $body = $response->body();
+            $body     = $response->body();
+            $rootHost = strtolower((string) parse_url($wsdlUrl, PHP_URL_HOST));
 
-            // Rewrite relative schemaLocation and location attributes in <import> and <include>
+            // Rewrite relative schemaLocation and location attributes in <import> and <include>;
+            // when materialize_imports is true, recursively download same-host schemas to local tmpfs files
+            // so libxml never bypasses Http client mTLS/Auth/Proxy settings.
             $body = (string) preg_replace_callback(
-                '/(<(?:[a-zA-Z0-9_-]+:)?(?:import|include)\b[^>]*\b(?:schemaLocation|location)=[\"\\'])([^\"\\']+)([\"\\'])/i',
-                function (array $matches) use ($wsdlUrl): string {
-                    $resolved = $this->resolveRelativeUrl($wsdlUrl, $matches[2]);
+                '/(<(?:[a-zA-Z0-9_-]+:)?(?:import|include)\b[^>]*\b(?:schemaLocation|location)=["\'])([^"\']+)(["\'])/i',
+                function (array $matches) use ($wsdlUrl, $options, &$visited, $depth, $materializeImports, $rootHost): string {
+                    $resolved   = $this->resolveRelativeUrl($wsdlUrl, $matches[2]);
+                    $importHost = strtolower((string) parse_url($resolved, PHP_URL_HOST));
+
+                    if ($materializeImports && $depth < 10 && ('' === $importHost || $importHost === $rootHost)) {
+                        try {
+                            $localPath = $this->resolveRemoteWsdl($resolved, $options, $visited, $depth + 1);
+
+                            return $matches[1].$localPath.$matches[3];
+                        } catch (\Throwable) {
+                            // Fall back to resolved URL if optional schema pre-materialization fails
+                        }
+                    }
 
                     return $matches[1].$resolved.$matches[3];
                 },

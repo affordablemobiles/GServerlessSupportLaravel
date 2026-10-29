@@ -42,6 +42,21 @@ class HttpClientServiceProvider extends ServiceProvider
     {
         $config = $this->app->make('config');
 
+        // 0. Configure serverless WSDL cache directory once at boot (rather than mutating ini_set on every SoapClient instantiation)
+        try {
+            $wsdlDir = (string) $config->get(
+                'gserverlesssupport.system_cache_path',
+                CertificateMaterializer::DEFAULT_SYSTEM_CACHE_PATH
+            ).'/wsdl';
+
+            if (!is_dir($wsdlDir)) {
+                @mkdir($wsdlDir, 0o700, true);
+            }
+            @ini_set('soap.wsdl_cache_dir', $wsdlDir);
+        } catch (\Throwable) {
+            // Ignore cache directory initialization failure
+        }
+
         // 1. Global default request options (timeouts, verify, CURLOPT_RESOLVE, and Http client marker)
         $globalOptions = (array) $config->get('gserverlesssupport.http-client.options', []);
         if (!empty($globalOptions['resolve'])) {

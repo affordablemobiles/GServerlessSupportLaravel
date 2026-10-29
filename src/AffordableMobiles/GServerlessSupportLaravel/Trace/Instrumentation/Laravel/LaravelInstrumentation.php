@@ -46,7 +46,7 @@ class LaravelInstrumentation implements InstrumentationInterface
             ServeCommand::class,
             'handle',
             pre: static function (ServeCommand $serveCommand): void {
-                if (empty( ServeCommand::$passthroughVariables ) || !\in_array('OTEL_PHP_AUTOLOAD_ENABLED', ServeCommand::$passthroughVariables, true)) {
+                if (empty(ServeCommand::$passthroughVariables) || !\in_array('OTEL_PHP_AUTOLOAD_ENABLED', ServeCommand::$passthroughVariables, true)) {
                     ServeCommand::$passthroughVariables[] = 'OTEL_PHP_AUTOLOAD_ENABLED';
                 }
             },

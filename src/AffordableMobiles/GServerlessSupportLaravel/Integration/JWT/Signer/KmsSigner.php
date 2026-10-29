@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use Google\Cloud\Kms\V1\AsymmetricSignRequest;
 use Google\Cloud\Kms\V1\Client\KeyManagementServiceClient;
@@ -74,15 +75,15 @@ class KmsSigner implements JwtSignerInterface
         } catch (SigningException $e) {
             SimpleSpan::post([
                 'gcp.kms.status' => 'error',
-                'gcp.kms.error'  => $e->getMessage(),
-            ]);
+                'gcp.kms.error'  => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+            ], $e);
 
             throw $e;
         } catch (\Throwable $e) {
             SimpleSpan::post([
                 'gcp.kms.status' => 'error',
-                'gcp.kms.error'  => $e->getMessage(),
-            ]);
+                'gcp.kms.error'  => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+            ], $e);
 
             throw new SigningException(
                 \sprintf('Google Cloud KMS asymmetricSign failed for key [%s]: %s', $this->keyVersionName, $e->getMessage()),

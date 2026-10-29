@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle;
 
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\GoogleOidcAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\Report as ErrorReport;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
@@ -15,6 +17,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\PromiseInterface;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
+use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
@@ -134,29 +137,29 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
                 return [$request, $options];
             },
-            post: static function (Client $client, array $params, PromiseInterface $promise, ?\Throwable $exception): void {
+            post: static function (Client $client, array $params, ?PromiseInterface $promise = null, ?\Throwable $exception = null): void {
                 $scope = Context::storage()->scope();
-                $span  = $scope?->span();
+                $scope?->detach();
 
-                if (null === $span) {
+                if (!$scope || $scope->context() === Context::getCurrent()) {
                     return;
                 }
 
+                $span    = Span::fromContext($scope->context());
                 $request = $params[0] ?? null;
 
-                if (null !== $exception) {
-                    $scope->detach();
-                    $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
-                    $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
+                if (null !== $exception || null === $promise) {
+                    if (null !== $exception) {
+                        $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
+                        $span->setStatus(StatusCode::STATUS_ERROR, UpstreamHttpException::sanitizeTextUrls($exception->getMessage()));
+                    }
                     $span->end();
 
                     return;
                 }
 
                 $promise->then(
-                    onFulfilled: static function (ResponseInterface $response) use ($request, $span, $scope) {
-                        $scope->detach();
-
+                    onFulfilled: static function (ResponseInterface $response) use ($request, $span) {
                         if ($request instanceof RequestInterface) {
                             $finalRequest = AuthTokenMiddleware::getSentRequest($response) ?? $request;
                             $span->setAttribute(TraceAttributes::URL_FULL, UpstreamHttpException::sanitizeUrl((string) $finalRequest->getUri()));
@@ -182,10 +185,9 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
                         return $response;
                     },
-                    onRejected: static function (\Throwable $t) use ($span, $scope): void {
-                        $scope->detach();
+                    onRejected: static function (\Throwable $t) use ($span): void {
                         $span->recordException($t, [TraceAttributes::EXCEPTION_ESCAPED => true]);
-                        $span->setStatus(StatusCode::STATUS_ERROR, $t->getMessage());
+                        $span->setStatus(StatusCode::STATUS_ERROR, UpstreamHttpException::sanitizeTextUrls($t->getMessage()));
                         $span->end();
 
                         throw $t;
@@ -213,55 +215,63 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
     /**
      * Phase 2: Trace Propagation Rule Engine.
-     * Only inject trace headers into requests pointing to internal/Google services, or whitelisted host patterns.
+     * Only inject trace headers into requests pointing to internal/Google serverless workloads, OIDC targets, or whitelisted host patterns.
+     *
+     * @param array<string,mixed> $options
      */
     private static function shouldPropagateTraceHeaders(RequestInterface $request, array $options): bool
     {
         $uri  = $request->getUri();
         $host = strtolower($uri->getHost());
 
-        // Always propagate internally (within Google serverless, App Engine, Cloud Run, Cloud Functions, and internal domains)
-        if (str_ends_with($host, '.googleapis.com')
-            || str_ends_with($host, '.run.app')
+        // 1. Always propagate to Google Serverless compute domains and internal loops (excludes public *.googleapis.com APIs)
+        if (
+            str_ends_with($host, '.run.app')
             || str_ends_with($host, '.appspot.com')
             || str_ends_with($host, '.cloudfunctions.net')
             || str_ends_with($host, '.internal')
-            || 'metadata.google.internal' === $host
-            || 'localhost'                === $host
-            || '127.0.0.1'                === $host
+            || 'localhost' === $host
+            || '127.0.0.1' === $host
         ) {
             return true;
         }
 
-        // Always propagate if matched against an OIDC audience profile (indicates another secure internal App Engine/Cloud Run/IAP service)
-        $audienceMap = [];
+        // 2. Check Tier 4 explicit per-request outbound_auth / auth option for OIDC
+        $explicitAuth = $options['outbound_auth'] ?? $options['auth'] ?? null;
+        if ($explicitAuth instanceof GoogleOidcAuthenticator || 'google_oidc' === $explicitAuth) {
+            return true;
+        }
+        if (\is_array($explicitAuth) && self::isOidcAuthConfig($explicitAuth)) {
+            return true;
+        }
 
+        // 3. Check Tier 2 Request-Scoped Registry (OutboundAuth::getRequestMap())
+        $requestMap = OutboundAuth::getRequestMap();
+        if (!empty($requestMap)) {
+            $matched = UriMatcher::match($requestMap, $uri);
+            if (null !== $matched && self::isOidcAuthConfig($matched)) {
+                return true;
+            }
+        }
+
+        // 4. Check Tier 1 Global Audience Map (auth.middleware.audience)
+        $audienceMap = [];
         try {
             $location    = config('gserverlesssupport.auth.middleware.audience_map_location', 'auth.middleware.audience');
             $audienceMap = (array) config($location, []);
         } catch (\Throwable) {
-            // No-op if config() helper is missing
+            // No-op if config() helper is unavailable
         }
 
         if (!empty($audienceMap)) {
             $matched = UriMatcher::match($audienceMap, $uri);
-            if (null !== $matched) {
-                if (\is_string($matched) && '' !== $matched && 'oauth2' !== $matched) {
-                    return true;
-                }
-                if (\is_array($matched)) {
-                    $driver   = $matched['driver']   ?? $matched['type'] ?? 'google_oidc';
-                    $audience = $matched['audience'] ?? $matched['target_audience'] ?? '';
-                    if (('google_oidc' === $driver || 'oidc' === $driver) && '' !== $audience && 'oauth2' !== $audience) {
-                        return true;
-                    }
-                }
+            if (null !== $matched && self::isOidcAuthConfig($matched)) {
+                return true;
             }
         }
 
-        // Check explicit whitelisted propagate_hosts configuration patterns (supports exact hostnames and wildcards like '*.internal.net')
+        // 5. Check explicit whitelisted propagate_hosts configuration patterns (supports exact hostnames and wildcards like '*.internal.net')
         $propagateHosts = [];
-
         try {
             $propagateHosts = (array) config('gserverlesssupport.trace.propagate_hosts', []);
         } catch (\Throwable) {
@@ -274,6 +284,29 @@ class GuzzleInstrumentation implements InstrumentationInterface
             if (null !== $matched) {
                 return false !== $matched;
             }
+        }
+
+        return false;
+    }
+
+    /**
+     * Determine whether an auth configuration entry represents an internal OIDC service.
+     */
+    private static function isOidcAuthConfig(mixed $config): bool
+    {
+        if ($config instanceof GoogleOidcAuthenticator) {
+            return true;
+        }
+
+        if (\is_string($config)) {
+            return '' !== $config && 'oauth2' !== $config && 'google_oauth2' !== $config;
+        }
+
+        if (\is_array($config)) {
+            $driver   = $config['driver']   ?? $config['type'] ?? 'google_oidc';
+            $audience = $config['audience'] ?? $config['target_audience'] ?? '';
+
+            return ('google_oidc' === $driver || 'oidc' === $driver) && '' !== $audience && 'oauth2' !== $audience;
         }
 
         return false;

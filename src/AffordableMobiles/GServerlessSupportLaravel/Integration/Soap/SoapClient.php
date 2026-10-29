@@ -137,26 +137,28 @@ class SoapClient extends \SoapClient
         try {
             $response = $pendingRequest->send('POST', $location);
         } catch (ConnectionException $e) {
-            $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
+            $host         = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
+            $sanitizedErr = UpstreamHttpException::sanitizeTextUrls($e->getMessage());
             SimpleSpan::post([
                 'soap.status' => 'error',
-                'soap.error'  => $e->getMessage(),
-            ]);
+                'soap.error'  => $sanitizedErr,
+            ], $e);
 
             throw new SoapTransportException(
-                \sprintf('Could not connect to SOAP host [%s]: %s', $host, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
+                \sprintf('Could not connect to SOAP host [%s]: %s', $host, $sanitizedErr),
                 'HTTP',
                 $e
             );
         } catch (\Throwable $e) {
-            $host = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
+            $host         = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
+            $sanitizedErr = UpstreamHttpException::sanitizeTextUrls($e->getMessage());
             SimpleSpan::post([
                 'soap.status' => 'error',
-                'soap.error'  => $e->getMessage(),
-            ]);
+                'soap.error'  => $sanitizedErr,
+            ], $e);
 
             throw new SoapTransportException(
-                \sprintf('SOAP request to [%s] failed: %s', $host, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
+                \sprintf('SOAP request to [%s] failed: %s', $host, $sanitizedErr),
                 'HTTP',
                 $e
             );
@@ -200,20 +202,23 @@ class SoapClient extends \SoapClient
         }
 
         // Non-SOAP error response (e.g. HTML 502/503/504 gateway crash, 401/403 auth rejection)
-        $host    = parse_url($location, PHP_URL_HOST)                    ?? 'unknown-host';
-        $summary = Message::bodySummary($response->toPsrResponse(), 250) ?? 'No response body';
+        $host      = parse_url($location, PHP_URL_HOST)                    ?? 'unknown-host';
+        $summary   = Message::bodySummary($response->toPsrResponse(), 250) ?? 'No response body';
+        $sanitized = UpstreamHttpException::sanitizeTextUrls($summary);
+
+        $soapException = new SoapTransportException(
+            \sprintf('[%s] SOAP request failed with HTTP %d %s: %s', $host, $status, $response->reason(), $sanitized),
+            'HTTP',
+            $response->toException()
+        );
 
         SimpleSpan::post([
             'soap.status'               => 'error',
             'soap.response_status_code' => (string) $status,
-            'soap.error'                => $summary,
-        ]);
+            'soap.error'                => $sanitized,
+        ], $soapException);
 
-        throw new SoapTransportException(
-            \sprintf('[%s] SOAP request failed with HTTP %d %s: %s', $host, $status, $response->reason(), $summary),
-            'HTTP',
-            $response->toException()
-        );
+        throw $soapException;
     }
 
     public function __getLastRequest(): ?string
@@ -667,27 +672,53 @@ class SoapClient extends \SoapClient
 
             try {
                 $response = $request->get($wsdlUrl);
-                SimpleSpan::post([
-                    'soap.wsdl_load'        => 'success',
-                    'soap.wsdl_status_code' => (string) $response->status(),
-                ]);
             } catch (\Throwable $e) {
+                $sanitizedErr = UpstreamHttpException::sanitizeTextUrls($e->getMessage());
                 SimpleSpan::post([
                     'soap.wsdl_load'  => 'error',
-                    'soap.wsdl_error' => $e->getMessage(),
-                ]);
+                    'soap.wsdl_error' => $sanitizedErr,
+                ], $e);
 
                 throw new \SoapFault(
                     'WSDL',
-                    \sprintf('Failed to load WSDL from [%s]: %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), UpstreamHttpException::sanitizeTextUrls($e->getMessage()))
+                    \sprintf('Failed to load WSDL from [%s]: %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), $sanitizedErr)
                 );
             }
 
             if (!$response->successful()) {
-                throw new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status()));
+                $fault = new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status()));
+                SimpleSpan::post([
+                    'soap.wsdl_load'        => 'error',
+                    'soap.wsdl_status_code' => (string) $response->status(),
+                ], $fault);
+
+                throw $fault;
             }
 
-            $body     = $response->body();
+            $body = $response->body();
+
+            // Validate XML well-formedness (and guard against XXE / HTML maintenance pages) before caching to disk
+            $doc                   = new \DOMDocument();
+            $prevUseInternalErrors = libxml_use_internal_errors(true);
+            $xmlLoaded             = '' !== trim($body) && $doc->loadXML($body, LIBXML_NONET);
+            libxml_clear_errors();
+            libxml_use_internal_errors($prevUseInternalErrors);
+
+            if (!$xmlLoaded) {
+                $fault = new \SoapFault('WSDL', \sprintf('Failed to parse XML WSDL from [%s]: malformed XML payload', UpstreamHttpException::sanitizeUrl($wsdlUrl)));
+                SimpleSpan::post([
+                    'soap.wsdl_load'  => 'error',
+                    'soap.wsdl_error' => 'malformed XML payload',
+                ], $fault);
+
+                throw $fault;
+            }
+
+            SimpleSpan::post([
+                'soap.wsdl_load'        => 'success',
+                'soap.wsdl_status_code' => (string) $response->status(),
+            ]);
+
             $rootHost = strtolower((string) parse_url($wsdlUrl, PHP_URL_HOST));
 
             // Rewrite relative schemaLocation and location attributes in <import> and <include>;

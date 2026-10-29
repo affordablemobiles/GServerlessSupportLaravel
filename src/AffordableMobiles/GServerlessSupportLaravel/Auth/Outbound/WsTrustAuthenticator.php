@@ -81,7 +81,11 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         $bodyStream = $request->getBody();
         $body       = (string) $bodyStream;
         if ($bodyStream->isSeekable()) {
-            $bodyStream->rewind();
+            try {
+                $bodyStream->rewind();
+            } catch (\Throwable) {
+                $request = $request->withBody(Utils::streamFor($body));
+            }
         } else {
             $request = $request->withBody(Utils::streamFor($body));
         }
@@ -133,8 +137,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         } catch (\Throwable $e) {
             SimpleSpan::post([
                 'auth.ws_trust_status' => 'error',
-                'auth.ws_trust_error'  => $e->getMessage(),
-            ]);
+                'auth.ws_trust_error'  => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+            ], $e);
 
             throw $e;
         }
@@ -373,8 +377,8 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
         } catch (\Throwable $e) {
             SimpleSpan::post([
                 'auth.ws_trust_exchange'       => 'error',
-                'auth.ws_trust_exchange_error' => $e->getMessage(),
-            ]);
+                'auth.ws_trust_exchange_error' => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+            ], $e);
 
             throw $e;
         }
@@ -387,7 +391,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
     {
         $doc                   = new \DOMDocument();
         $prevUseInternalErrors = libxml_use_internal_errors(true);
-        $loaded                = $doc->loadXML($rawXmlResponse);
+        $loaded                = $doc->loadXML($rawXmlResponse, LIBXML_NONET);
         libxml_clear_errors();
         libxml_use_internal_errors($prevUseInternalErrors);
 
@@ -482,7 +486,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
 
         $doc                   = new \DOMDocument();
         $prevUseInternalErrors = libxml_use_internal_errors(true);
-        $loaded                = $doc->loadXML($rawXmlResponse);
+        $loaded                = $doc->loadXML($rawXmlResponse, LIBXML_NONET);
         libxml_clear_errors();
         libxml_use_internal_errors($prevUseInternalErrors);
 
@@ -589,7 +593,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
 
         $doc                   = new \DOMDocument();
         $prevUseInternalErrors = libxml_use_internal_errors(true);
-        $loaded                = $doc->loadXML($soapEnvelopeXml);
+        $loaded                = $doc->loadXML($soapEnvelopeXml, LIBXML_NONET);
         libxml_clear_errors();
         libxml_use_internal_errors($prevUseInternalErrors);
 
@@ -622,7 +626,7 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
 
         $tokenDoc              = new \DOMDocument();
         $prevUseInternalErrors = libxml_use_internal_errors(true);
-        $tokenLoaded           = $tokenDoc->loadXML($securityTokenXml);
+        $tokenLoaded           = $tokenDoc->loadXML($securityTokenXml, LIBXML_NONET);
         libxml_clear_errors();
         libxml_use_internal_errors($prevUseInternalErrors);
 

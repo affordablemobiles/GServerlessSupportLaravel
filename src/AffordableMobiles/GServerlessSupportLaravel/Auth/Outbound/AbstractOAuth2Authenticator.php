@@ -74,8 +74,8 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         } catch (\Throwable $e) {
             SimpleSpan::post([
                 'auth.resolve_status' => 'error',
-                'auth.resolve_error'  => $e->getMessage(),
-            ]);
+                'auth.resolve_error'  => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+            ], $e);
 
             throw $e;
         }
@@ -358,8 +358,8 @@ abstract class AbstractOAuth2Authenticator implements RequestAuthenticatorInterf
         } catch (\Throwable $e) {
             SimpleSpan::post([
                 'auth.token_exchange'       => 'error',
-                'auth.token_exchange_error' => $e->getMessage(),
-            ]);
+                'auth.token_exchange_error' => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+            ], $e);
 
             throw $e;
         }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\JWT\Signer;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\SigningException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use Google\Auth\ApplicationDefaultCredentials;
 use GuzzleHttp\Client as GuzzleClient;
@@ -234,15 +235,15 @@ class IAMSigner implements JwtSignerInterface, Signer
         } catch (SigningException $e) {
             SimpleSpan::post([
                 'gcp.iam.status' => 'error',
-                'gcp.iam.error'  => $e->getMessage(),
-            ]);
+                'gcp.iam.error'  => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+            ], $e);
 
             throw $e;
         } catch (\Throwable $e) {
             SimpleSpan::post([
                 'gcp.iam.status' => 'error',
-                'gcp.iam.error'  => $e->getMessage(),
-            ]);
+                'gcp.iam.error'  => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+            ], $e);
 
             throw new SigningException(
                 \sprintf('Google IAM signBlob failed for service account [%s]: %s', $serviceAccount, $e->getMessage()),

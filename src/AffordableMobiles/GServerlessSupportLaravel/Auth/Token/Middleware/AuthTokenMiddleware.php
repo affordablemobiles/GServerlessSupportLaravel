@@ -14,6 +14,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\WsTrustAuthenticat
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\OAuth2;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\OIDC;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Listeners\OutboundHttpTelemetryListener;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
@@ -148,8 +149,8 @@ class AuthTokenMiddleware
                     } catch (\Throwable $e) {
                         SimpleSpan::post([
                             'auth.status' => 'error',
-                            'auth.error'  => $e->getMessage(),
-                        ]);
+                            'auth.error'  => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+                        ], $e);
 
                         throw $e;
                     }
@@ -207,8 +208,8 @@ class AuthTokenMiddleware
                             } catch (\Throwable $e) {
                                 SimpleSpan::post([
                                     'auth.retry_triggered' => 'true',
-                                    'auth.retry_error'     => $e->getMessage(),
-                                ]);
+                                    'auth.retry_error'     => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+                                ], $e);
 
                                 throw $e;
                             }
@@ -239,8 +240,8 @@ class AuthTokenMiddleware
                                 } catch (\Throwable $e) {
                                     SimpleSpan::post([
                                         'auth.retry_triggered' => 'true',
-                                        'auth.retry_error'     => $e->getMessage(),
-                                    ]);
+                                        'auth.retry_error'     => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
+                                    ], $e);
 
                                     throw $e;
                                 }
@@ -596,7 +597,11 @@ class AuthTokenMiddleware
             $bodyStream = $response->getBody();
             $body       = (string) $bodyStream;
             if ($bodyStream->isSeekable()) {
-                $bodyStream->rewind();
+                try {
+                    $bodyStream->rewind();
+                } catch (\Throwable) {
+                    // Ignore stream rewind errors
+                }
             }
 
             if (str_contains($body, 'FailedAuthentication') || str_contains($body, 'ExpiredSecurityToken') || str_contains($body, 'InvalidSecurityToken')) {
@@ -766,7 +771,11 @@ class AuthTokenMiddleware
         $retryOptions['_auth_retried'] = true;
 
         if ($request->getBody()->isSeekable()) {
-            $request->getBody()->rewind();
+            try {
+                $request->getBody()->rewind();
+            } catch (\Throwable) {
+                // Ignore stream rewind errors
+            }
         }
 
         try {
@@ -803,8 +812,14 @@ class AuthTokenMiddleware
     {
         $body = $request->getBody();
 
-        if ($body->isSeekable() && $body->tell() > 0) {
-            $body->rewind();
+        if ($body->isSeekable()) {
+            try {
+                if ($body->tell() > 0) {
+                    $body->rewind();
+                }
+            } catch (\Throwable) {
+                // Ignore stream rewind errors
+            }
         }
 
         $size = $body->getSize();

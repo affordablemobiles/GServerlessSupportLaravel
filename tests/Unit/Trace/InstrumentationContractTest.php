@@ -8,7 +8,6 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle\GuzzleInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
-use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\LaravelInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\InstrumentationLoader;
 use GuzzleHttp\Promise\FulfilledPromise;
@@ -19,7 +18,6 @@ use Illuminate\Container\Container;
 use Illuminate\Support\Facades\Facade;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\API\Trace\SpanInterface;
-use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextInterface;
@@ -118,7 +116,7 @@ final class InstrumentationContractTest extends TestCase
                 ],
                 'trace' => [
                     'propagate_hosts' => [
-                        '*.traced.internal.net' => true,
+                        '*.traced.internal.net'       => true,
                         'blocked.traced.internal.net' => false,
                     ],
                 ],
@@ -126,8 +124,8 @@ final class InstrumentationContractTest extends TestCase
             'auth' => [
                 'middleware' => [
                     'audience' => [
-                        'iap-service.example.com' => '123456-iap.apps.googleusercontent.com',
-                        'gcs-proxy.example.com'   => 'oauth2',
+                        'iap-service.example.com'  => '123456-iap.apps.googleusercontent.com',
+                        'gcs-proxy.example.com'    => 'oauth2',
                         'oauth-vendor.example.com' => [
                             'driver'        => 'oauth2_client_credentials',
                             'token_url'     => 'https://auth.vendor.com/token',

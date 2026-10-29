@@ -297,8 +297,8 @@ XML;
 XML;
 
         $this->httpFactory->fake([
-            'https://ws.example.com/services/v1/recursive.wsdl'       => $this->httpFactory->response($rootWsdl, 200),
-            'https://ws.example.com/services/v1/types/subtypes.xsd'   => $this->httpFactory->response($subtypesXsd, 200),
+            'https://ws.example.com/services/v1/recursive.wsdl'        => $this->httpFactory->response($rootWsdl, 200),
+            'https://ws.example.com/services/v1/types/subtypes.xsd'    => $this->httpFactory->response($subtypesXsd, 200),
             'https://ws.example.com/services/v1/maintenance-page.wsdl' => $this->httpFactory->response('<html><body>503 Maintenance<br>Not valid XML</body></html>', 200),
         ]);
 

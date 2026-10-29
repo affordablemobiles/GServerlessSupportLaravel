@@ -7,14 +7,14 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzz
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\GoogleOidcAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
-use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\Report as ErrorReport;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
-use GuzzleHttp\Client;
+use GuzzleHttp\ClientInterface as GuzzleClient;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Contracts\Foundation\Application as ApplicationContract;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\API\Trace\Span;
@@ -30,62 +30,66 @@ use function OpenTelemetry\Instrumentation\hook;
 /** @psalm-suppress UnusedClass */
 class GuzzleInstrumentation implements InstrumentationInterface
 {
+    /** @psalm-suppress ArgumentTypeCoercion */
     public const NAME = 'guzzle';
 
     /**
-     * Tracks HandlerStack instances that have already received INJECT_GUZZLE_MIDDLEWARE
-     * so closures are not re-pushed on every single request.
+     * Sensitive request headers that should be redacted if captured via TRACE_GUZZLE_HTTP_REQUEST_HEADERS.
      *
-     * @var null|\WeakMap<HandlerStack,bool>
+     * @var array<int,string>
+     */
+    private const SENSITIVE_HEADERS = [
+        'authorization',
+        'proxy-authorization',
+        'x-api-key',
+        'api-key',
+        'x-wsse',
+        'x-signature',
+        'cookie',
+        'set-cookie',
+    ];
+
+    /**
+     * Tracks HandlerStack instances that have already received INJECT_GUZZLE_MIDDLEWARE
+     * (and whether auth_token was also registered post-boot) so closures are not re-pushed on every request.
+     *
+     * @var null|\WeakMap<HandlerStack,array{retry: bool, auth: bool}>
      */
     private static ?\WeakMap $injectedStacks = null;
 
-    public static function register(): void
+    public static function register(CachedInstrumentation $instrumentation): void
     {
-        $instrumentation = new CachedInstrumentation(
-            'io.opentelemetry.contrib.php.guzzle',
-            null,
-            'https://opentelemetry.io/schemas/1.24.0',
-        );
-
         hook(
-            Client::class,
+            GuzzleClient::class,
             'transfer',
-            pre: static function (Client $client, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): array {
+            pre: static function (GuzzleClient $client, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): array {
                 $request = $params[0];
+                $options = $params[1] ?? [];
                 \assert($request instanceof RequestInterface);
 
-                $options = $params[1] ?? [];
+                $propagator    = Globals::propagator();
+                $parentContext = Context::getCurrent();
 
-                $propagator = Globals::propagator();
-                $parent     = Context::getCurrent();
-
-                /**
-                 * @psalm-suppress ArgumentTypeCoercion
-                 */
+                /** @psalm-suppress ArgumentTypeCoercion */
                 $spanBuilder = $instrumentation
                     ->tracer()
                     ->spanBuilder(self::resolveSpanName($request))
-                    ->setParent($parent)
+                    ->setParent($parentContext)
                     ->setSpanKind(SpanKind::KIND_CLIENT)
-                    ->setAttribute(TraceAttributes::CODE_FUNCTION, $function)
-                    ->setAttribute(TraceAttributes::CODE_NAMESPACE, $class)
-                    ->setAttribute(TraceAttributes::CODE_FILEPATH, $filename)
-                    ->setAttribute(TraceAttributes::CODE_LINENO, $lineno)
-                    ->setAttribute(TraceAttributes::HTTP_REQUEST_METHOD, $request->getMethod())
                     ->setAttribute(TraceAttributes::URL_FULL, UpstreamHttpException::sanitizeUrl((string) $request->getUri()))
-                    ->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $request->getBody()->getSize())
+                    ->setAttribute(TraceAttributes::HTTP_REQUEST_METHOD, $request->getMethod())
+                    ->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $request->getProtocolVersion())
                     ->setAttribute(TraceAttributes::USER_AGENT_ORIGINAL, $request->getHeaderLine('User-Agent'))
+                    ->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $request->getBody()->getSize() ?? $request->getHeaderLine('Content-Length'))
                     ->setAttribute(TraceAttributes::SERVER_ADDRESS, $request->getUri()->getHost())
                     ->setAttribute(TraceAttributes::SERVER_PORT, $request->getUri()->getPort())
                     ->setAttribute(TraceAttributes::URL_SCHEME, $request->getUri()->getScheme())
                     ->setAttribute(TraceAttributes::URL_PATH, $request->getUri()->getPath())
-                    ->setAttribute('stackTrace', json_encode(
-                        ErrorReport::formatBacktrace(
-                            debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS),
-                        ),
-                        JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT,
-                    ))
+                    ->setAttribute(TraceAttributes::CODE_FUNCTION, $function)
+                    ->setAttribute(TraceAttributes::CODE_NAMESPACE, $class)
+                    ->setAttribute(TraceAttributes::CODE_FILEPATH, $filename)
+                    ->setAttribute(TraceAttributes::CODE_LINENO, $lineno)
+                    ->setAttribute('stackTrace', serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)))
                 ;
 
                 if ('soap' === strtolower($request->getHeaderLine('X-Rpc-System'))) {
@@ -96,34 +100,59 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     }
                 }
 
-                // When INJECT_GUZZLE_MIDDLEWARE is enabled, only inject onto raw Guzzle clients
-                // (requests from Laravel's Http client already have middlewares registered via HttpClientServiceProvider).
-                if (empty($options['_gserverless_http_client']) && !empty(env('INJECT_GUZZLE_MIDDLEWARE', null))) {
-                    if (isset($options['handler']) && $options['handler'] instanceof HandlerStack) {
-                        self::$injectedStacks ??= new \WeakMap();
-                        if (!isset(self::$injectedStacks[$options['handler']])) {
-                            $options['handler']->remove('retry');
-                            $options['handler']->push(GuzzleRetryMiddleware::factory(), 'retry');
-                            $spanBuilder->setAttribute('middleware_injected.retry', 'true');
-
-                            $options['handler']->remove('auth_token');
-                            $options['handler']->push(AuthTokenMiddleware::factory(), 'auth_token');
-                            $spanBuilder->setAttribute('middleware_injected.auth_token', 'true');
-
-                            self::$injectedStacks[$options['handler']] = true;
-                        } else {
-                            $spanBuilder->setAttribute('middleware_injected.retry', 'true');
-                            $spanBuilder->setAttribute('middleware_injected.auth_token', 'true');
-                        }
-                    }
-                }
-
                 foreach ($propagator->fields() as $field) {
                     $request = $request->withoutHeader($field);
                 }
 
+                foreach (array_filter(explode('|', (string) env('TRACE_GUZZLE_HTTP_REQUEST_HEADERS', ''))) as $header) {
+                    if ($request->hasHeader($header)) {
+                        $lowerHeader = strtolower($header);
+                        $values      = \in_array($lowerHeader, self::SENSITIVE_HEADERS, true)
+                            ? ['[REDACTED]']
+                            : $request->getHeader($header);
+                        $spanBuilder->setAttribute(
+                            \sprintf('http.request.header.%s', $lowerHeader),
+                            $values
+                        );
+                    }
+                }
+
+                // When INJECT_GUZZLE_MIDDLEWARE is enabled, only inject onto raw Guzzle clients
+                // (requests from Laravel's Http client already have middlewares registered via HttpClientServiceProvider).
+                try {
+                    if (empty($options['_gserverless_http_client']) && !empty(env('INJECT_GUZZLE_MIDDLEWARE', null))) {
+                        if (isset($options['handler']) && $options['handler'] instanceof HandlerStack) {
+                            self::$injectedStacks ??= new \WeakMap();
+                            $state = self::$injectedStacks[$options['handler']] ?? ['retry' => false, 'auth' => false];
+
+                            if (!$state['retry']) {
+                                $options['handler']->remove('retry');
+                                $options['handler']->push(GuzzleRetryMiddleware::factory(), 'retry');
+                                $state['retry'] = true;
+                            }
+                            $spanBuilder->setAttribute('middleware_injected.retry', 'true');
+
+                            if (!$state['auth']) {
+                                $app = app();
+                                if ($app instanceof ApplicationContract && $app->isBooted()) {
+                                    $options['handler']->remove('auth_token');
+                                    $options['handler']->push(AuthTokenMiddleware::factory(), 'auth_token');
+                                    $state['auth'] = true;
+                                }
+                            }
+                            if ($state['auth']) {
+                                $spanBuilder->setAttribute('middleware_injected.auth_token', 'true');
+                            }
+
+                            self::$injectedStacks[$options['handler']] = $state;
+                        }
+                    }
+                } catch (\Throwable $ex) {
+                    file_put_contents('php://stderr', $ex->getMessage()."\n", FILE_APPEND);
+                }
+
                 $span    = $spanBuilder->startSpan();
-                $context = $span->storeInContext($parent);
+                $context = $span->storeInContext($parentContext);
 
                 // Phase 2: Conditionally propagate trace headers (prevent metadata leaks to external 3rd party domains)
                 if (self::shouldPropagateTraceHeaders($request, $options)) {
@@ -135,9 +164,12 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
                 Context::storage()->attach($context);
 
-                return [$request, $options];
+                return [
+                    $request,
+                    $options,
+                ];
             },
-            post: static function (Client $client, array $params, ?PromiseInterface $promise = null, ?\Throwable $exception = null): void {
+            post: static function (GuzzleClient $client, array $params, ?PromiseInterface $promise = null, ?\Throwable $exception = null): void {
                 $scope = Context::storage()->scope();
                 $scope?->detach();
 
@@ -163,19 +195,21 @@ class GuzzleInstrumentation implements InstrumentationInterface
                         if ($request instanceof RequestInterface) {
                             $finalRequest = AuthTokenMiddleware::getSentRequest($response) ?? $request;
                             $span->setAttribute(TraceAttributes::URL_FULL, UpstreamHttpException::sanitizeUrl((string) $finalRequest->getUri()));
-                            $span->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $finalRequest->getBody()->getSize());
+                            $span->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $finalRequest->getBody()->getSize() ?? $finalRequest->getHeaderLine('Content-Length'));
                         }
 
                         $span->setAttribute(TraceAttributes::HTTP_RESPONSE_STATUS_CODE, $response->getStatusCode());
                         $span->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $response->getProtocolVersion());
                         $span->setAttribute(TraceAttributes::HTTP_RESPONSE_BODY_SIZE, $response->getHeaderLine('Content-Length'));
 
-                        foreach ((array) (getenv('OTEL_PHP_TRACES_CAPTURED_HEADERS_SANITIZED') ?: []) as $header) {
+                        foreach (array_filter(explode('|', (string) env('TRACE_GUZZLE_HTTP_RESPONSE_HEADERS', ''))) as $header) {
                             if ($response->hasHeader($header)) {
-                                $span->setAttribute(
-                                    \sprintf('http.response.header.%s', strtolower($header)),
-                                    $response->getHeader($header)
-                                );
+                                $lowerHeader = strtolower($header);
+                                $values      = \in_array($lowerHeader, self::SENSITIVE_HEADERS, true)
+                                    ? ['[REDACTED]']
+                                    : $response->getHeader($header);
+                                // @psalm-suppress ArgumentTypeCoercion
+                                $span->setAttribute(\sprintf('http.response.header.%s', $lowerHeader), $values);
                             }
                         }
                         if ($response->getStatusCode() >= 400 && $response->getStatusCode() < 600) {

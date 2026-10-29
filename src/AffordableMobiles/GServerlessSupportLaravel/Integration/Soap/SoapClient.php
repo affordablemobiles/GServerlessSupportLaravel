@@ -662,7 +662,7 @@ class SoapClient extends \SoapClient
                 );
             }
 
-            // Phase 3: Trace remote WSDL loading request
+            // Phase 3: Trace remote WSDL loading request (wrapping download, XML validation, and any child schema imports)
             $instrumentation = new CachedInstrumentation('io.opentelemetry.contrib.php.guzzle');
             SimpleSpan::pre($instrumentation, 'SoapClient/resolveWsdl', [
                 'soap.wsdl_url'       => UpstreamHttpException::sanitizeUrl($wsdlUrl),
@@ -671,84 +671,77 @@ class SoapClient extends \SoapClient
             ]);
 
             try {
-                $response = $request->get($wsdlUrl);
+                try {
+                    $response = $request->get($wsdlUrl);
+                } catch (\Throwable $e) {
+                    $sanitizedErr = UpstreamHttpException::sanitizeTextUrls($e->getMessage());
+
+                    throw new \SoapFault(
+                        'WSDL',
+                        \sprintf('Failed to load WSDL from [%s]: %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), $sanitizedErr)
+                    );
+                }
+
+                if (!$response->successful()) {
+                    throw new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status()));
+                }
+
+                $body = $response->body();
+
+                // Validate XML well-formedness (and guard against XXE / HTML maintenance pages) before caching to disk
+                $doc                   = new \DOMDocument();
+                $prevUseInternalErrors = libxml_use_internal_errors(true);
+                $xmlLoaded             = '' !== trim($body) && $doc->loadXML($body, LIBXML_NONET);
+                libxml_clear_errors();
+                libxml_use_internal_errors($prevUseInternalErrors);
+
+                if (!$xmlLoaded) {
+                    throw new \SoapFault('WSDL', \sprintf('Failed to parse XML WSDL from [%s]: malformed XML payload', UpstreamHttpException::sanitizeUrl($wsdlUrl)));
+                }
+
+                $rootHost = strtolower((string) parse_url($wsdlUrl, PHP_URL_HOST));
+
+                // Rewrite relative schemaLocation and location attributes in <import> and <include>;
+                // when materialize_imports is true, recursively download same-host schemas to local tmpfs files
+                // so libxml never bypasses Http client mTLS/Auth/Proxy settings.
+                $body = (string) preg_replace_callback(
+                    '/(<(?:[a-zA-Z0-9_-]+:)?(?:import|include)\b[^>]*\b(?:schemaLocation|location)=["\'])([^"\']+)(["\'])/i',
+                    function (array $matches) use ($wsdlUrl, $options, &$visited, $depth, $materializeImports, $rootHost): string {
+                        $resolved   = $this->resolveRelativeUrl($wsdlUrl, $matches[2]);
+                        $importHost = strtolower((string) parse_url($resolved, PHP_URL_HOST));
+
+                        if ($materializeImports && $depth < 10 && ('' === $importHost || $importHost === $rootHost)) {
+                            try {
+                                $localPath = $this->resolveRemoteWsdl($resolved, $options, $visited, $depth + 1);
+
+                                return $matches[1].$localPath.$matches[3];
+                            } catch (\Throwable) {
+                                // Fall back to resolved URL if optional schema pre-materialization fails
+                            }
+                        }
+
+                        return $matches[1].$resolved.$matches[3];
+                    },
+                    $body
+                );
+
+                $temp = $cachedFile.'.'.bin2hex(random_bytes(8)).'.tmp';
+                file_put_contents($temp, $body);
+                @chmod($temp, 0o600);
+                @rename($temp, $cachedFile);
+
+                SimpleSpan::post([
+                    'soap.wsdl_load'        => 'success',
+                    'soap.wsdl_status_code' => (string) $response->status(),
+                ]);
             } catch (\Throwable $e) {
-                $sanitizedErr = UpstreamHttpException::sanitizeTextUrls($e->getMessage());
                 SimpleSpan::post([
                     'soap.wsdl_load'  => 'error',
-                    'soap.wsdl_error' => $sanitizedErr,
+                    'soap.wsdl_error' => UpstreamHttpException::sanitizeTextUrls($e->getMessage()),
                 ], $e);
 
-                throw new \SoapFault(
-                    'WSDL',
-                    \sprintf('Failed to load WSDL from [%s]: %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), $sanitizedErr)
-                );
+                throw $e;
             }
-
-            if (!$response->successful()) {
-                $fault = new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status()));
-                SimpleSpan::post([
-                    'soap.wsdl_load'        => 'error',
-                    'soap.wsdl_status_code' => (string) $response->status(),
-                ], $fault);
-
-                throw $fault;
-            }
-
-            $body = $response->body();
-
-            // Validate XML well-formedness (and guard against XXE / HTML maintenance pages) before caching to disk
-            $doc                   = new \DOMDocument();
-            $prevUseInternalErrors = libxml_use_internal_errors(true);
-            $xmlLoaded             = '' !== trim($body) && $doc->loadXML($body, LIBXML_NONET);
-            libxml_clear_errors();
-            libxml_use_internal_errors($prevUseInternalErrors);
-
-            if (!$xmlLoaded) {
-                $fault = new \SoapFault('WSDL', \sprintf('Failed to parse XML WSDL from [%s]: malformed XML payload', UpstreamHttpException::sanitizeUrl($wsdlUrl)));
-                SimpleSpan::post([
-                    'soap.wsdl_load'  => 'error',
-                    'soap.wsdl_error' => 'malformed XML payload',
-                ], $fault);
-
-                throw $fault;
-            }
-
-            SimpleSpan::post([
-                'soap.wsdl_load'        => 'success',
-                'soap.wsdl_status_code' => (string) $response->status(),
-            ]);
-
-            $rootHost = strtolower((string) parse_url($wsdlUrl, PHP_URL_HOST));
-
-            // Rewrite relative schemaLocation and location attributes in <import> and <include>;
-            // when materialize_imports is true, recursively download same-host schemas to local tmpfs files
-            // so libxml never bypasses Http client mTLS/Auth/Proxy settings.
-            $body = (string) preg_replace_callback(
-                '/(<(?:[a-zA-Z0-9_-]+:)?(?:import|include)\b[^>]*\b(?:schemaLocation|location)=["\'])([^"\']+)(["\'])/i',
-                function (array $matches) use ($wsdlUrl, $options, &$visited, $depth, $materializeImports, $rootHost): string {
-                    $resolved   = $this->resolveRelativeUrl($wsdlUrl, $matches[2]);
-                    $importHost = strtolower((string) parse_url($resolved, PHP_URL_HOST));
-
-                    if ($materializeImports && $depth < 10 && ('' === $importHost || $importHost === $rootHost)) {
-                        try {
-                            $localPath = $this->resolveRemoteWsdl($resolved, $options, $visited, $depth + 1);
-
-                            return $matches[1].$localPath.$matches[3];
-                        } catch (\Throwable) {
-                            // Fall back to resolved URL if optional schema pre-materialization fails
-                        }
-                    }
-
-                    return $matches[1].$resolved.$matches[3];
-                },
-                $body
-            );
-
-            $temp = $cachedFile.'.'.bin2hex(random_bytes(8)).'.tmp';
-            file_put_contents($temp, $body);
-            @chmod($temp, 0o600);
-            @rename($temp, $cachedFile);
         }
 
         return $cachedFile;

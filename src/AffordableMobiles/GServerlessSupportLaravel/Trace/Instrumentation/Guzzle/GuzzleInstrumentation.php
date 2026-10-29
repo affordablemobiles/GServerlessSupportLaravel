@@ -256,6 +256,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
         // 4. Check Tier 1 Global Audience Map (auth.middleware.audience)
         $audienceMap = [];
+
         try {
             $location    = config('gserverlesssupport.auth.middleware.audience_map_location', 'auth.middleware.audience');
             $audienceMap = (array) config($location, []);
@@ -272,6 +273,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
         // 5. Check explicit whitelisted propagate_hosts configuration patterns (supports exact hostnames and wildcards like '*.internal.net')
         $propagateHosts = [];
+
         try {
             $propagateHosts = (array) config('gserverlesssupport.trace.propagate_hosts', []);
         } catch (\Throwable) {

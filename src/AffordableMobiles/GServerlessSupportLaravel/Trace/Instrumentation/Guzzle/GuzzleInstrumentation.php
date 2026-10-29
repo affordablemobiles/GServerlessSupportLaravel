@@ -8,6 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenM
 use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\Report as ErrorReport;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
 use GuzzleHttp\Client;
 use GuzzleHttp\HandlerStack;
@@ -120,7 +121,14 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
                 $span    = $spanBuilder->startSpan();
                 $context = $span->storeInContext($parent);
-                $propagator->inject($request, HeadersPropagator::instance(), $context);
+
+                // Phase 2: Conditionally propagate trace headers (prevent metadata leaks to external 3rd party domains)
+                if (self::shouldPropagateTraceHeaders($request, $options)) {
+                    $propagator->inject($request, HeadersPropagator::instance(), $context);
+                    $span->setAttribute('trace_propagation.enabled', 'true');
+                } else {
+                    $span->setAttribute('trace_propagation.enabled', 'false');
+                }
 
                 Context::storage()->attach($context);
 
@@ -201,5 +209,71 @@ class GuzzleInstrumentation implements InstrumentationInterface
         }
 
         return 'GuzzleHttp/request';
+    }
+
+    /**
+     * Phase 2: Trace Propagation Rule Engine.
+     * Only inject trace headers into requests pointing to internal/Google services, or whitelisted host patterns.
+     */
+    private static function shouldPropagateTraceHeaders(RequestInterface $request, array $options): bool
+    {
+        $uri  = $request->getUri();
+        $host = strtolower($uri->getHost());
+
+        // Always propagate internally (within Google serverless, App Engine, Cloud Run, Cloud Functions, and internal domains)
+        if (str_ends_with($host, '.googleapis.com') ||
+            str_ends_with($host, '.run.app') ||
+            str_ends_with($host, '.appspot.com') ||
+            str_ends_with($host, '.cloudfunctions.net') ||
+            str_ends_with($host, '.internal') ||
+            'metadata.google.internal' === $host ||
+            'localhost' === $host ||
+            '127.0.0.1' === $host
+        ) {
+            return true;
+        }
+
+        // Always propagate if matched against an OIDC audience profile (indicates another secure internal App Engine/Cloud Run/IAP service)
+        $audienceMap = [];
+        try {
+            $location    = config('gserverlesssupport.auth.middleware.audience_map_location', 'auth.middleware.audience');
+            $audienceMap = (array) config($location, []);
+        } catch (\Throwable) {
+            // No-op if config() helper is missing
+        }
+
+        if (!empty($audienceMap)) {
+            $matched = UriMatcher::match($audienceMap, $uri);
+            if (null !== $matched) {
+                if (\is_string($matched) && '' !== $matched && 'oauth2' !== $matched) {
+                    return true;
+                }
+                if (\is_array($matched)) {
+                    $driver   = $matched['driver']   ?? $matched['type'] ?? 'google_oidc';
+                    $audience = $matched['audience'] ?? $matched['target_audience'] ?? '';
+                    if (('google_oidc' === $driver || 'oidc' === $driver) && '' !== $audience && 'oauth2' !== $audience) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Check explicit whitelisted propagate_hosts configuration patterns (supports exact hostnames and wildcards like '*.internal.net')
+        $propagateHosts = [];
+        try {
+            $propagateHosts = (array) config('gserverlesssupport.trace.propagate_hosts', []);
+        } catch (\Throwable) {
+            // No-op
+        }
+
+        if (!empty($propagateHosts)) {
+            $path   = $uri->getPath() ?: '/';
+            $matched = UriMatcher::matchHostAndPath($propagateHosts, $host, $path);
+            if (null !== $matched) {
+                return false !== $matched;
+            }
+        }
+
+        return false;
     }
 }

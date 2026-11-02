@@ -775,7 +775,14 @@ class SoapClient extends \SoapClient
             $dir = '';
         }
 
-        $combinedPath = ('' !== $dir ? $dir.'/' : '/').$relative;
+        $relativePath  = $relative;
+        $relativeQuery = '';
+        if (str_contains($relative, '?')) {
+            [$relativePath, $queryPart] = explode('?', $relative, 2);
+            $relativeQuery              = '?'.$queryPart;
+        }
+
+        $combinedPath = ('' !== $dir ? $dir.'/' : '/').$relativePath;
         $segments     = [];
         foreach (explode('/', $combinedPath) as $seg) {
             if ('' === $seg || '.' === $seg) {
@@ -788,7 +795,7 @@ class SoapClient extends \SoapClient
             }
         }
 
-        return \sprintf('%s://%s%s/%s', $scheme, $host, $port, implode('/', $segments));
+        return \sprintf('%s://%s%s/%s%s', $scheme, $host, $port, implode('/', $segments), $relativeQuery);
     }
 
     /**

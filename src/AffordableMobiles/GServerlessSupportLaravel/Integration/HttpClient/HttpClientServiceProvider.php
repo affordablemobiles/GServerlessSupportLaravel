@@ -98,7 +98,8 @@ class HttpClientServiceProvider extends ServiceProvider
                             if ($e instanceof OutboundAuthenticationException) {
                                 $cause = $e->getPrevious();
 
-                                return null !== $cause && OutboundHttpTelemetryListener::wasReported($cause);
+                                return OutboundHttpTelemetryListener::wasReported($e)
+                                    || (null !== $cause && OutboundHttpTelemetryListener::wasReported($cause));
                             }
 
                             if ($e instanceof RequestException && OutboundHttpTelemetryListener::wasReported($e)) {

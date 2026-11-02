@@ -125,8 +125,8 @@ class GuzzleRetryMiddleware
             $options['first_attempt_microtime'] = microtime(true);
         }
 
-        $timeout        = (int) ($options['timeout'] ?? -1);
-        $connectTimeout = (int) ($options['connect_timeout'] ?? 2);
+        $timeout        = (float) ($options['timeout'] ?? -1);
+        $connectTimeout = (float) ($options['connect_timeout'] ?? 2);
         if ($timeout > 0 && $timeout === $connectTimeout) {
             if ($timeout > $this->defaultOptions['connect_timeout']) {
                 $options['connect_timeout'] = $this->defaultOptions['connect_timeout'];

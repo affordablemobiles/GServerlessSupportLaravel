@@ -21,6 +21,7 @@ use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextInterface;
+use OpenTelemetry\Context\ContextKeys;
 use OpenTelemetry\SemConv\TraceAttributes;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
@@ -179,9 +180,9 @@ final class InstrumentationContractTest extends TestCase
         $ended              = false;
 
         $mockSpan = $this->createMock(SpanInterface::class);
-        $mockSpan->method('storeInContext')->willReturnCallback(static fn (ContextInterface $ctx) => $ctx->with
-            ? $ctx
-            : $ctx);
+        $mockSpan->method('storeInContext')->willReturnCallback(
+            static fn (ContextInterface $ctx): ContextInterface => $ctx->with(ContextKeys::span(), $mockSpan)
+        );
         $mockSpan->method('setAttribute')->willReturnCallback(static function (string $k, mixed $v) use (&$recordedAttributes, $mockSpan) {
             $recordedAttributes[$k] = $v;
 
@@ -214,6 +215,8 @@ final class InstrumentationContractTest extends TestCase
         self::assertSame('error', $recordedAttributes['auth.status'] ?? null);
         self::assertCount(1, $recordedExceptions);
         self::assertSame($rawException, $recordedExceptions[0][0]);
+        self::assertStringContainsString('https://[REDACTED]@api.example.com/token?client_secret=[REDACTED]&ok=1', $rawException->getMessage());
+        self::assertStringNotContainsString('topsecret123', $rawException->getMessage());
         self::assertSame([TraceAttributes::EXCEPTION_ESCAPED => true], $recordedExceptions[0][1]);
         self::assertCount(1, $recordedStatuses);
         self::assertSame(StatusCode::STATUS_ERROR, $recordedStatuses[0][0]);

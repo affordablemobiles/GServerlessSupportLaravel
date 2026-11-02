@@ -158,7 +158,7 @@ class AuthTokenMiddleware
             } catch (OutboundAuthenticationException $e) {
                 if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {
                     $cause = $e->getPrevious();
-                    if (null === $cause || !OutboundHttpTelemetryListener::wasReported($cause)) {
+                    if (!OutboundHttpTelemetryListener::wasReported($e) && (null === $cause || !OutboundHttpTelemetryListener::wasReported($cause))) {
                         OutboundHttpTelemetryListener::markReported($e);
                         report($e);
                     }
@@ -171,10 +171,12 @@ class AuthTokenMiddleware
             $injectedHeaders = array_values(array_diff($headersAfter, $headersBefore));
             $this->recordInitialAuthOrigin($options, $currentOrigin, $injectedHeaders);
 
-            // Handle automatic single re-auth retry on 401 Unauthorized for cached OAuth2 / WS-Trust tokens
+            // Handle automatic single re-auth retry on 401 Unauthorized for cached OAuth2 / OIDC / WS-Trust tokens
             $canRetry = empty($options['_auth_retried']) && (
                 $authenticator instanceof AbstractOAuth2Authenticator
                 || $authenticator instanceof WsTrustAuthenticator
+                || $authenticator instanceof GoogleOidcAuthenticator
+                || $authenticator instanceof GoogleOAuth2Authenticator
                 || ($authenticator instanceof ChainAuthenticator && $authenticator->hasOAuth2Authenticator())
             );
 
@@ -759,9 +761,13 @@ class AuthTokenMiddleware
         callable $handler,
         RequestInterface $request,
         array $options,
-        AbstractOAuth2Authenticator|ChainAuthenticator|WsTrustAuthenticator $authenticator,
+        AbstractOAuth2Authenticator|ChainAuthenticator|GoogleOAuth2Authenticator|GoogleOidcAuthenticator|WsTrustAuthenticator $authenticator,
     ): PromiseInterface {
-        if ($authenticator instanceof WsTrustAuthenticator || $authenticator instanceof ChainAuthenticator) {
+        if (
+            $authenticator instanceof WsTrustAuthenticator
+            || $authenticator instanceof GoogleOidcAuthenticator
+            || $authenticator instanceof ChainAuthenticator
+        ) {
             $authenticator->invalidateToken($request);
         } else {
             $authenticator->invalidateToken();
@@ -784,7 +790,7 @@ class AuthTokenMiddleware
         } catch (OutboundAuthenticationException $e) {
             if (config('gserverlesssupport.http-client.telemetry.enabled', true)) {
                 $cause = $e->getPrevious();
-                if (null === $cause || !OutboundHttpTelemetryListener::wasReported($cause)) {
+                if (!OutboundHttpTelemetryListener::wasReported($e) && (null === $cause || !OutboundHttpTelemetryListener::wasReported($cause))) {
                     OutboundHttpTelemetryListener::markReported($e);
                     report($e);
                 }

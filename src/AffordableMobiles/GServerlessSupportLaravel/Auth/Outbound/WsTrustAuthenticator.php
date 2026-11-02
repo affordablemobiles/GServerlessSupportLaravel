@@ -315,11 +315,12 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                     $rawXmlResponse = (string) $soapClient->__getLastResponse();
                 } catch (\Throwable $e) {
                     $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
+                    UpstreamHttpException::sanitizeExceptionChain($e, true);
 
                     throw new TokenExchangeException(
                         message: \sprintf("[%s] SOAP %s -> STS Token Exchange Error\nURL: %s\nResponse summary:\n%s", $host, $this->stsOperation, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                         code: (int) $e->getCode(),
-                        previous: null,
+                        previous: $e,
                         tokenEndpoint: $sanitizedStsUrl,
                     );
                 }
@@ -352,11 +353,12 @@ class WsTrustAuthenticator implements RequestAuthenticatorInterface
                     throw $e;
                 } catch (\Throwable $e) {
                     $host = parse_url($this->stsUrl, PHP_URL_HOST) ?? 'unknown-host';
+                    UpstreamHttpException::sanitizeExceptionChain($e, true);
 
                     throw new TokenExchangeException(
                         message: \sprintf("[%s] POST -> STS Connection Error\nURL: %s\nResponse summary:\n%s", $host, $sanitizedStsUrl, UpstreamHttpException::sanitizeTextUrls($e->getMessage())),
                         code: (int) $e->getCode(),
-                        previous: null,
+                        previous: $e,
                         tokenEndpoint: $sanitizedStsUrl,
                     );
                 }

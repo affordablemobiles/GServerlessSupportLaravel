@@ -134,22 +134,21 @@ abstract class UpstreamHttpException extends HttpClientException
      * Sanitize URLs inside an exception's message in-place (preserving object identity for deduplication)
      * and optionally detach its causal chain.
      */
-    public static function sanitizeExceptionChain(\Throwable $exception, bool $detachPrevious = true): \Throwable
+    public static function sanitizeExceptionChain(\Throwable $exception, bool $detachPrevious = false): \Throwable
     {
         try {
-            $msgProp = new \ReflectionProperty(\Exception::class, 'message');
-            $msgProp->setAccessible(true);
-
-            $prevProp = new \ReflectionProperty(\Exception::class, 'previous');
-            $prevProp->setAccessible(true);
-
             $curr = $exception;
             while ($curr instanceof \Throwable) {
-                if ($curr instanceof \Exception) {
-                    $msgProp->setValue($curr, self::sanitizeTextUrls($curr->getMessage()));
-                }
+                $baseClass = $curr instanceof \Error ? \Error::class : \Exception::class;
+
+                $msgProp = new \ReflectionProperty($baseClass, 'message');
+                $msgProp->setAccessible(true);
+                $msgProp->setValue($curr, self::sanitizeTextUrls($curr->getMessage()));
+
                 $next = $curr->getPrevious();
-                if ($detachPrevious && $curr === $exception && null !== $next && $curr instanceof \Exception) {
+                if ($detachPrevious && $curr === $exception && null !== $next) {
+                    $prevProp = new \ReflectionProperty($baseClass, 'previous');
+                    $prevProp->setAccessible(true);
                     $prevProp->setValue($curr, null);
                 }
                 $curr = $next;

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Listeners;
 
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\OutboundAuthenticationException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamClientException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
@@ -61,6 +62,13 @@ class OutboundHttpTelemetryListener
 
         if ($exception instanceof RequestException) {
             $psr = $exception->response->toPsrResponse();
+            if (isset(self::$reportedItems[$psr])) {
+                return true;
+            }
+        }
+
+        if ($exception instanceof OutboundAuthenticationException && null !== $exception->getResponse()) {
+            $psr = $exception->getResponse();
             if (isset(self::$reportedItems[$psr])) {
                 return true;
             }
@@ -144,17 +152,18 @@ class OutboundHttpTelemetryListener
         $sanitizedMessage = UpstreamHttpException::sanitizeTextUrls($exception->getMessage());
 
         try {
-            $msgProp = new \ReflectionProperty(\Exception::class, 'message');
-            $msgProp->setAccessible(true);
-
-            $prevProp = new \ReflectionProperty(\Exception::class, 'previous');
-            $prevProp->setAccessible(true);
-
             $curr = $exception;
             while ($curr instanceof \Throwable) {
+                $baseClass = $curr instanceof \Error ? \Error::class : \Exception::class;
+
+                $msgProp = new \ReflectionProperty($baseClass, 'message');
+                $msgProp->setAccessible(true);
                 $msgProp->setValue($curr, UpstreamHttpException::sanitizeTextUrls($curr->getMessage()));
+
                 $next = $curr->getPrevious();
                 if ($curr === $exception && null !== $next) {
+                    $prevProp = new \ReflectionProperty($baseClass, 'previous');
+                    $prevProp->setAccessible(true);
                     $prevProp->setValue($curr, null);
                 }
                 $curr = $next;

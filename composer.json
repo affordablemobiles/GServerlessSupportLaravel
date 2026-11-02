@@ -50,7 +50,8 @@
             "AffordableMobiles\\GServerlessSupportLaravel\\": "src/AffordableMobiles/GServerlessSupportLaravel/"
         },
         "files": [
-            "src/preload.php"
+            "src/preload.php",
+            "src/lcobucci_stubs.php"
         ]
     },
     "autoload-dev": {

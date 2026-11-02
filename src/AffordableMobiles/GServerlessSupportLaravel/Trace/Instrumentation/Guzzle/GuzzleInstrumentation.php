@@ -182,6 +182,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
                 if (null !== $exception || null === $promise) {
                     if (null !== $exception) {
+                        UpstreamHttpException::sanitizeExceptionChain($exception, false);
                         $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
                         $span->setStatus(StatusCode::STATUS_ERROR, UpstreamHttpException::sanitizeTextUrls($exception->getMessage()));
                     }
@@ -220,6 +221,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
                         return $response;
                     },
                     onRejected: static function (\Throwable $t) use ($span): void {
+                        UpstreamHttpException::sanitizeExceptionChain($t, false);
                         $span->recordException($t, [TraceAttributes::EXCEPTION_ESCAPED => true]);
                         $span->setStatus(StatusCode::STATUS_ERROR, UpstreamHttpException::sanitizeTextUrls($t->getMessage()));
                         $span->end();

@@ -7,6 +7,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Tests\Unit\Auth\Token\Midd
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\TokenExchangeException;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Listeners\OutboundHttpTelemetryListener;
 use GuzzleHttp\Promise\FulfilledPromise;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
@@ -224,5 +225,77 @@ final class AuthTokenMiddlewareTest extends TestCase
         self::assertCount(1, $reported);
         self::assertInstanceOf(TokenExchangeException::class, $reported[0]);
         self::assertSame('Token endpoint failed', $reported[0]->getMessage());
+    }
+
+    public function testDoesNotDoubleReportTokenExchangeExceptionWhenPsrResponseAlreadyReported(): void
+    {
+        $app = new Container();
+        Container::setInstance($app);
+        Facade::setFacadeApplication($app);
+
+        $app->singleton('config', static fn () => new Repository([
+            'gserverlesssupport' => [
+                'http-client' => [
+                    'telemetry' => ['enabled' => true],
+                ],
+            ],
+        ]));
+
+        $reported = [];
+        $app->singleton(ExceptionHandler::class, static function () use (&$reported) {
+            return new class($reported) implements ExceptionHandler {
+                public function __construct(private array &$reported) {}
+
+                public function report(\Throwable $e): void
+                {
+                    $this->reported[] = $e;
+                }
+
+                public function shouldReport(\Throwable $e): bool
+                {
+                    return true;
+                }
+
+                public function render($request, \Throwable $e)
+                {
+                    return new Response(500);
+                }
+
+                public function renderForConsole($output, \Throwable $e): void {}
+            };
+        });
+
+        $psrErrorResponse = new Response(500, [], '{"error":"server_error"}');
+        OutboundHttpTelemetryListener::markReported($psrErrorResponse);
+
+        $middleware = new AuthTokenMiddleware();
+
+        $failingAuthenticator = new class($psrErrorResponse) implements RequestAuthenticatorInterface {
+            public function __construct(private readonly Response $psrResponse) {}
+
+            public function authenticate(RequestInterface $request, array &$options = []): RequestInterface
+            {
+                throw new TokenExchangeException(
+                    message: 'Token endpoint failed',
+                    code: 500,
+                    response: $this->psrResponse,
+                );
+            }
+        };
+
+        $handler   = static fn (RequestInterface $request, array $options) => new FulfilledPromise(new Response(200));
+        $invocable = $middleware($handler);
+
+        $request = new Request('GET', 'https://api.example.com/test');
+        $options = ['outbound_auth' => $failingAuthenticator];
+
+        try {
+            $invocable($request, $options);
+            self::fail('Expected TokenExchangeException was not thrown');
+        } catch (TokenExchangeException $e) {
+            self::assertSame('Token endpoint failed', $e->getMessage());
+        }
+
+        self::assertCount(0, $reported);
     }
 }

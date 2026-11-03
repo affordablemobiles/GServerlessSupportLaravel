@@ -48,9 +48,9 @@ class OutboundHttpTelemetryListener
     }
 
     /**
-     * Check whether an exception (or the PSR-7 response inside a RequestException) was already reported by this listener.
+     * Check whether an exception or PSR-7 response was already evaluated/reported by this listener.
      */
-    public static function wasReported(\Throwable $exception): bool
+    public static function wasReported(object $exception): bool
     {
         if (null === self::$reportedItems) {
             return false;
@@ -107,10 +107,10 @@ class OutboundHttpTelemetryListener
             return;
         }
 
-        self::markReported($event->exception);
         $sanitized = $this->sanitizeConnectionException($event->exception);
-        self::markReported($sanitized);
         report($sanitized);
+        self::markReported($event->exception);
+        self::markReported($sanitized);
     }
 
     /**
@@ -200,6 +200,8 @@ class OutboundHttpTelemetryListener
         // 5xx Server Errors
         if ($response->serverError()) {
             if ($this->isSoapClientFault($response)) {
+                self::markReported($response->toPsrResponse());
+
                 return false;
             }
 

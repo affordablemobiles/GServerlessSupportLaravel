@@ -40,12 +40,12 @@ final class SoapClientTest extends TestCase
         Container::setInstance($this->app);
         Facade::setFacadeApplication($this->app);
 
-        $this->httpFactory = new Factory();
-        $this->app->singleton('http.client.factory', fn () => $this->httpFactory);
-        $this->app->alias('http.client.factory', Factory::class);
-
         $this->events = new Dispatcher($this->app);
         $this->app->singleton('events', fn () => $this->events);
+
+        $this->httpFactory = new Factory($this->events);
+        $this->app->singleton('http.client.factory', fn () => $this->httpFactory);
+        $this->app->alias('http.client.factory', Factory::class);
 
         $this->app->singleton('config', static fn () => new Repository([
             'gserverlesssupport' => [
@@ -324,5 +324,44 @@ XML;
         $resolver->resolve('https://ws.example.com/services/v1/maintenance-page.wsdl', [
             'cache_wsdl' => 0,
         ]);
+    }
+
+    public function testSoapCallMarksSoapFaultAsReportedWhenEvaluatedByTelemetryListener(): void
+    {
+        $clientFaultXml = '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>soap:Client</faultcode><faultstring>Invalid PAC</faultstring></soap:Fault></soap:Body></soap:Envelope>';
+        $malformed200   = 'not valid xml';
+
+        $this->httpFactory->fake([
+            'http://ws.example.com/client-fault'  => $this->httpFactory->response($clientFaultXml, 500, ['Content-Type' => 'text/xml']),
+            'http://ws.example.com/malformed-200' => $this->httpFactory->response($malformed200, 200, ['Content-Type' => 'text/xml']),
+        ]);
+
+        $this->events->subscribe(OutboundHttpTelemetryListener::class);
+
+        $client1 = Http::soap(null, [
+            'location'     => 'http://ws.example.com/client-fault',
+            'uri'          => 'urn:test',
+            'soap_version' => SOAP_1_1,
+        ]);
+
+        try {
+            $client1->validatePac('PAC123');
+            self::fail('Expected SoapFault was not thrown');
+        } catch (\SoapFault $fault) {
+            self::assertTrue(OutboundHttpTelemetryListener::wasReported($fault));
+        }
+
+        $client2 = Http::soap(null, [
+            'location'     => 'http://ws.example.com/malformed-200',
+            'uri'          => 'urn:test',
+            'soap_version' => SOAP_1_1,
+        ]);
+
+        try {
+            $client2->validatePac('PAC123');
+            self::fail('Expected SoapFault was not thrown');
+        } catch (\SoapFault $fault) {
+            self::assertFalse(OutboundHttpTelemetryListener::wasReported($fault));
+        }
     }
 }

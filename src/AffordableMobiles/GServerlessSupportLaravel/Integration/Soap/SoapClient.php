@@ -8,6 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthentica
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Listeners\OutboundHttpTelemetryListener;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Soap\Exceptions\SoapTransportException;
@@ -63,6 +64,8 @@ class SoapClient extends \SoapClient
 
     protected ?PendingRequest $pendingRequest = null;
 
+    protected ?Response $lastHttpResponse = null;
+
     /**
      * @param null|string         $wsdl           WSDL file path, remote URL, or null for WSDL-less mode
      * @param array<string,mixed> $options        SoapClient options (can include 'outbound_auth', 'client_cert', 'http_options', etc.)
@@ -90,6 +93,56 @@ class SoapClient extends \SoapClient
         unset($options['materialize_imports']);
 
         parent::__construct($wsdl, $options);
+    }
+
+    /**
+     * Intercept dynamic SOAP operation invocations and mark native \SoapFault exceptions
+     * when the underlying HTTP response was already evaluated by OutboundHttpTelemetryListener.
+     *
+     * @param array<int,mixed> $args
+     */
+    public function __call(string $name, array $args): mixed
+    {
+        $this->lastHttpResponse = null;
+
+        try {
+            return parent::__call($name, $args);
+        } catch (\SoapFault $e) {
+            if (null !== $this->lastHttpResponse && OutboundHttpTelemetryListener::wasReported($this->lastHttpResponse->toPsrResponse())) {
+                OutboundHttpTelemetryListener::markReported($e);
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Intercept explicit __soapCall invocations and mark native \SoapFault exceptions
+     * when the underlying HTTP response was already evaluated by OutboundHttpTelemetryListener.
+     *
+     * @param array<int,mixed>      $args
+     * @param null|array<int,mixed> $options
+     * @param mixed                 $inputHeaders
+     * @param mixed                 $outputHeaders
+     */
+    public function __soapCall(
+        string $name,
+        array $args,
+        ?array $options = null,
+        $inputHeaders = null,
+        &$outputHeaders = null,
+    ): mixed {
+        $this->lastHttpResponse = null;
+
+        try {
+            return parent::__soapCall($name, $args, $options, $inputHeaders, $outputHeaders);
+        } catch (\SoapFault $e) {
+            if (null !== $this->lastHttpResponse && OutboundHttpTelemetryListener::wasReported($this->lastHttpResponse->toPsrResponse())) {
+                OutboundHttpTelemetryListener::markReported($e);
+            }
+
+            throw $e;
+        }
     }
 
     /**
@@ -135,7 +188,8 @@ class SoapClient extends \SoapClient
         ]);
 
         try {
-            $response = $pendingRequest->send('POST', $location);
+            $response               = $pendingRequest->send('POST', $location);
+            $this->lastHttpResponse = $response;
         } catch (ConnectionException $e) {
             $host         = parse_url($location, PHP_URL_HOST) ?? 'unknown-host';
             $sanitizedErr = UpstreamHttpException::sanitizeTextUrls($e->getMessage());
@@ -675,15 +729,24 @@ class SoapClient extends \SoapClient
                     $response = $request->get($wsdlUrl);
                 } catch (\Throwable $e) {
                     $sanitizedErr = UpstreamHttpException::sanitizeTextUrls($e->getMessage());
-
-                    throw new \SoapFault(
+                    $fault        = new \SoapFault(
                         'WSDL',
                         \sprintf('Failed to load WSDL from [%s]: %s', UpstreamHttpException::sanitizeUrl($wsdlUrl), $sanitizedErr)
                     );
+                    if (OutboundHttpTelemetryListener::wasReported($e)) {
+                        OutboundHttpTelemetryListener::markReported($fault);
+                    }
+
+                    throw $fault;
                 }
 
                 if (!$response->successful()) {
-                    throw new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status()));
+                    $fault = new \SoapFault('WSDL', \sprintf('Failed to load WSDL from [%s]: HTTP %d', UpstreamHttpException::sanitizeUrl($wsdlUrl), $response->status()));
+                    if (OutboundHttpTelemetryListener::wasReported($response->toPsrResponse())) {
+                        OutboundHttpTelemetryListener::markReported($fault);
+                    }
+
+                    throw $fault;
                 }
 
                 $body = $response->body();

@@ -16,6 +16,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Integration\Soap\SoapClient;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Foundation\Exceptions\Handler;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
@@ -102,7 +103,7 @@ class HttpClientServiceProvider extends ServiceProvider
                                     || (null !== $cause && OutboundHttpTelemetryListener::wasReported($cause));
                             }
 
-                            if ($e instanceof RequestException && OutboundHttpTelemetryListener::wasReported($e)) {
+                            if (($e instanceof RequestException || $e instanceof ConnectionException || $e instanceof \SoapFault) && OutboundHttpTelemetryListener::wasReported($e)) {
                                 return true;
                             }
 

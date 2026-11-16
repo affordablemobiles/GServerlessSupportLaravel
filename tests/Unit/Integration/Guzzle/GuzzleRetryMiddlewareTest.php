@@ -109,7 +109,7 @@ final class GuzzleRetryMiddlewareTest extends TestCase
             static $calls = 0;
             ++$calls;
 
-            return $calls === 1
+            return 1 === $calls
                 ? Create::rejectionFor(new ConnectException('cURL error 28: Connection timed out after 1502 milliseconds', $request))
                 : new FulfilledPromise(new Response(200));
         };
@@ -137,10 +137,10 @@ final class GuzzleRetryMiddlewareTest extends TestCase
         $attemptCounter = 0;
         $handler2       = static function (RequestInterface $request, array $options) use (&$attemptCounter) {
             ++$attemptCounter;
-            if ($attemptCounter === 1) {
+            if (1 === $attemptCounter) {
                 return new FulfilledPromise(new Response(503));
             }
-            if ($attemptCounter === 2) {
+            if (2 === $attemptCounter) {
                 return new FulfilledPromise(new Response(429, ['Retry-After' => '1']));
             }
 

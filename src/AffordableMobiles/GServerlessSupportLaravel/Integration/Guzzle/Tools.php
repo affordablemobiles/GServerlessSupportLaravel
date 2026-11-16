@@ -42,7 +42,7 @@ class Tools
     }
 
     /**
-     * @deprecated Retained for backwards compatibility with subclasses; isConnectionError() evaluates millisecond bounds directly.
+     * @deprecated retained for backwards compatibility with subclasses; isConnectionError() evaluates millisecond bounds directly
      */
     protected static function getRegexp(string $timeout): string
     {

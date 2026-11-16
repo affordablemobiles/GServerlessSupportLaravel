@@ -50,9 +50,10 @@ return [
     |
     */
     'http-client' => [
-        // Automatically retry connection/network timeouts using exponential backoff
+        // Automatically retry connection/network timeouts using exponential backoff (or custom retry.options)
         'retry' => [
             'enabled' => env('G_SERVERLESS_HTTP_RETRY_ENABLED', true),
+            'options' => [],
         ],
 
         // Automatically inject Google OIDC/OAuth2 tokens based on audience map

@@ -39,17 +39,24 @@ class GuzzleRetryMiddleware
      * @var array<string,mixed>
      */
     private $defaultOptions = [
-        // Retry enabled.  Toggle retry on or off per request
+        // Retry enabled. Toggle retry on or off per request
         'retry_enabled' => true,
 
-        // Default connect_timeout
+        // Default connect_timeout (supports integer or fractional seconds, e.g. 1.5)
         'connect_timeout' => 2,
 
-        // If server doesn't provide a Retry-After header, then set a default back-off delay
-        // NOTE: This can either be a float, or it can be a callable that returns a (accepts count and response|null)
+        // Optional fixed or callback delay in milliseconds (overrides exponential backoff when set;
+        // Retry-After response headers still take precedence). Accepts int|float or callable(int $count, ?ResponseInterface $response): int|float
+        'retry_delay_ms' => null,
+
+        // Optional upper cap in milliseconds applied to client-computed retry delays (exponential backoff / callbacks)
+        'max_retry_delay_ms' => null,
+
+        // If server doesn't provide a Retry-After header and retry_delay_ms is not set, scale exponential backoff delay
+        // NOTE: This can either be a float multiplier, or a callable returning delay in seconds (accepts 1-indexed count and response|null)
         'default_retry_multiplier' => 1.5,
 
-        // Set a maximum number of attempts per request
+        // Set a maximum number of retry attempts per request
         'max_retry_attempts' => 4,
 
         // Maximum structural timeout before we give up
@@ -126,12 +133,13 @@ class GuzzleRetryMiddleware
         }
 
         $timeout        = (float) ($options['timeout'] ?? -1);
-        $connectTimeout = (float) ($options['connect_timeout'] ?? 2);
+        $defaultConnect = (float) ($this->defaultOptions['connect_timeout'] ?? 2);
+        $connectTimeout = (float) ($options['connect_timeout'] ?? $defaultConnect);
         if ($timeout > 0 && $timeout === $connectTimeout) {
-            if ($timeout > $this->defaultOptions['connect_timeout']) {
-                $options['connect_timeout'] = $this->defaultOptions['connect_timeout'];
+            if ($timeout > $defaultConnect) {
+                $options['connect_timeout'] = $defaultConnect;
             } else {
-                $options['connect_timeout'] = 0.5;
+                $options['connect_timeout'] = min(0.5, $timeout / 2);
             }
         }
 
@@ -248,8 +256,11 @@ class GuzzleRetryMiddleware
         $connectTimeout = isset($options['connect_timeout']) && is_numeric($options['connect_timeout'])
             ? (float) $options['connect_timeout']
             : 2.0;
+        $totalTimeout   = isset($options['timeout']) && is_numeric($options['timeout']) && (float) $options['timeout'] > 0
+            ? (float) $options['timeout']
+            : null;
 
-        if (!Tools::isConnectionError($reason, $connectTimeout)) {
+        if (!Tools::isConnectionError($reason, $connectTimeout, $totalTimeout)) {
             return false;
         }
 
@@ -347,8 +358,8 @@ class GuzzleRetryMiddleware
      */
     protected function countRemainingRetries(array $options): int
     {
-        $retryCount  = isset($options['retry_count']) ? (int) $options['retry_count'] : 0;
-        $numAllowed  = isset($options['max_retry_attempts'])
+        $retryCount = isset($options['retry_count']) ? (int) $options['retry_count'] : 0;
+        $numAllowed = isset($options['max_retry_attempts'])
             ? (int) $options['max_retry_attempts']
             : $this->defaultOptions['max_retry_attempts'];
 
@@ -421,7 +432,7 @@ class GuzzleRetryMiddleware
             $sanitizedUri,
             $retryCount,
             $options['max_retry_attempts'],
-            round(((float) $delay) / 1e6, 2)
+            round(((float) $delay) / 1e6, 3)
         ), [
             'method' => $request->getMethod(),
             'uri'    => $sanitizedUri,
@@ -444,7 +455,7 @@ class GuzzleRetryMiddleware
     }
 
     /**
-     * Determine the delay timeout (in microseconds) according to the options, Retry-After header, and retry count.
+     * Determine the delay timeout (in microseconds) according to Retry-After, retry_delay_ms, or 0-indexed exponential backoff.
      *
      * @param array<string,mixed> $options
      *
@@ -457,18 +468,51 @@ class GuzzleRetryMiddleware
             return $retryAfterMicros;
         }
 
-        $count      = $retryCount                          ?? (int) ($options['retry_count'] ?? 1);
+        $count = max(1, $retryCount ?? (int) ($options['retry_count'] ?? 1));
+
+        if (isset($options['retry_delay_ms'])) {
+            $delayMs = $options['retry_delay_ms'];
+            if (\is_callable($delayMs)) {
+                $delayMicros = max(0.0, (float) ($delayMs)($count, $response) * 1000.0);
+            } elseif (is_numeric($delayMs)) {
+                $delayMicros = max(0.0, (float) $delayMs * 1000.0);
+            } else {
+                $delayMicros = 0.0;
+            }
+
+            return $this->applyMaxRetryDelayCap($options, $delayMicros);
+        }
+
         $multiplier = $options['default_retry_multiplier'] ?? 1.5;
         if (\is_callable($multiplier)) {
-            return max(0.0, (float) ($multiplier)($count, $response) * 1e6);
+            $delayMicros = max(0.0, (float) ($multiplier)($count, $response) * 1e6);
+
+            return $this->applyMaxRetryDelayCap($options, $delayMicros);
         }
 
-        $baseDelay = (float) ExponentialBackoff::calculateDelay($count);
+        // ExponentialBackoff::calculateDelay() is 0-indexed (attempt 0 => 1-2s, attempt 1 => 2-3s, attempt 2 => 4-5s)
+        $baseDelay = (float) ExponentialBackoff::calculateDelay($count - 1);
         if (is_numeric($multiplier) && 1.5 !== (float) $multiplier) {
-            return max(0.0, $baseDelay * ((float) $multiplier / 1.5));
+            $baseDelay = max(0.0, $baseDelay * ((float) $multiplier / 1.5));
         }
 
-        return $baseDelay;
+        return $this->applyMaxRetryDelayCap($options, $baseDelay);
+    }
+
+    /**
+     * Apply optional max_retry_delay_ms upper bound to client-computed delays.
+     *
+     * @param array<string,mixed> $options
+     */
+    protected function applyMaxRetryDelayCap(array $options, float $delayMicros): float
+    {
+        if (isset($options['max_retry_delay_ms']) && is_numeric($options['max_retry_delay_ms'])) {
+            $capMicros = max(0.0, (float) $options['max_retry_delay_ms'] * 1000.0);
+
+            return min($delayMicros, $capMicros);
+        }
+
+        return $delayMicros;
     }
 
     /**

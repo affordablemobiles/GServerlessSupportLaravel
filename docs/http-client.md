@@ -4,7 +4,7 @@
 
 It bundles four key outbound HTTP operational concerns into a single opt-in service provider:
 
-1. **Automatic Connection Retries**: Automatically retries transient serverless network and TCP connection timeouts using exponential backoff with jitter via `GuzzleRetryMiddleware`.
+1. **Automatic Connection Retries**: Automatically retries transient serverless network and TCP connection timeouts using exponential backoff with jitter (or configurable sub-second `retry_delay_ms`) via `GuzzleRetryMiddleware`, supporting integer, fractional, and sub-second `connect_timeout` values.
 2. **Pluggable Outbound Authentication**: Automatically injects Google IAP/OIDC, Google OAuth2, OAuth 2.0, OAuth 1.0a TBA, WS-Trust SAML, WSSE, mTLS, or API keys based on your domain audience map via `AuthTokenMiddleware`.
 3. **Automated SRE Error Telemetry & Deduplication**: Intercepts outbound HTTP transport drops and upstream provider errors (5xx server outages and critical 4xx authorization/quota failures), reporting them directly to **Google Cloud Error Reporting** with zero-cardinality signatures while automatically registering exception deduplication on Laravel's exception handler.
 4. **Native `Http`-Backed `SoapClient`**: Routes SOAP 1.1 and 1.2 calls through Laravel's HTTP Client pipeline with fluent SOAP header builders and `Http::fake()` support.
@@ -132,6 +132,13 @@ In `config/gserverlesssupport.php`:
     ],
     'retry' => [
         'enabled' => env('G_SERVERLESS_HTTP_RETRY_ENABLED', true),
+        'options' => [
+            // Optional GuzzleRetryMiddleware overrides (also supported per-request via Http::withOptions([...])):
+            // 'max_retry_attempts' => 2,
+            // 'retry_delay_ms'     => 150, // Fixed ms or callable(int $count, ?ResponseInterface $res): float|int
+            // 'max_retry_delay_ms' => 2000,
+            // 'give_up_after_secs' => 10,
+        ],
     ],
     'auth' => [
         'enabled' => env('G_SERVERLESS_HTTP_AUTH_ENABLED', true),

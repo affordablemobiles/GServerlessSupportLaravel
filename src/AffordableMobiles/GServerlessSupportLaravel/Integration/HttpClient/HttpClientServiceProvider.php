@@ -74,7 +74,8 @@ class HttpClientServiceProvider extends ServiceProvider
 
         // 2. Global retry middleware for GCP serverless network / connect timeouts
         if ($config->get('gserverlesssupport.http-client.retry.enabled', true)) {
-            Http::globalMiddleware(GuzzleRetryMiddleware::factory());
+            $retryOptions = (array) $config->get('gserverlesssupport.http-client.retry.options', []);
+            Http::globalMiddleware(GuzzleRetryMiddleware::factory($retryOptions));
         }
 
         // 3. Global Auth token injection for outbound microservice and 3rd party calls

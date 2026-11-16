@@ -35,7 +35,7 @@ To enable this:
 
 ## GuzzleRetryMiddleware
 
-[GuzzleRetryMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Integration/Guzzle/GuzzleRetryMiddleware.php) will automatically retry requests (using Google's [Exponential Backoff algorithm](https://github.com/googleapis/google-cloud-php/blob/main/Core/src/ExponentialBackoff.php#L154)) that fail due to network layer failures, i.e. TCP handshake timeout, which is more commonly seen in serverless deployments than on traditional virtual machine infrastructure.
+[GuzzleRetryMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Integration/Guzzle/GuzzleRetryMiddleware.php) will automatically retry requests (using 0-indexed Google [Exponential Backoff](https://github.com/googleapis/google-cloud-php/blob/main/Core/src/ExponentialBackoff.php#L154) by default, or configurable fixed/callback millisecond delays via `retry_delay_ms`) that fail due to network-layer connection establishment failures (supports integer, fractional, and sub-second `connect_timeout` values such as `1.5` or `0.5`).
 
 ### Example Usage
 
@@ -48,11 +48,19 @@ $stack = HandlerStack::create();
 $stack->push(GuzzleRetryMiddleware::factory(), 'retry');
 
 $client = new Client([
-    'handler' => $stack,
+    'handler'            => $stack,
     'max_retry_attempts' => 2, // default 4 if unspecified
 ]);
 
 $res = $client->get('https://example-api.appspot.com/tasks/list');
+
+// Fast fail-over profile for latency-sensitive interactive requests (e.g. 1.5s connect_timeout + single 150ms retry):
+$res = $client->post('https://api.example.com/lookup', [
+    'connect_timeout'    => 1.5,
+    'timeout'            => 2.0,
+    'max_retry_attempts' => 1,
+    'retry_delay_ms'     => 150, // fixed ms (or callable(int $count, ?ResponseInterface $res): float|int)
+]);
 
 // or to disable retries for a specific request...
 $res = $client->get('https://example-api.appspot.com/tasks/list', [

@@ -162,7 +162,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\TlsCertificat
 
 $stack = HandlerStack::create();
 $stack->push(TlsCertificateMonitorMiddleware::factory([
-    'warning_days'           => 3,
+    'warning_days'           => 6,
     'lifetime_fraction'      => 0.25,
     'check_interval_seconds' => 21600,
 ]), 'tls_monitor');

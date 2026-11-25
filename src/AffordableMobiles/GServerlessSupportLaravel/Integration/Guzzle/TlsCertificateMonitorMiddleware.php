@@ -7,12 +7,10 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\TransferStats;
-use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Log;
 use Psr\Http\Message\RequestInterface;
-use Psr\SimpleCache\CacheInterface;
 
 /**
  * TlsCertificateMonitorMiddleware is a passive, zero-probe Guzzle middleware that
@@ -28,7 +26,7 @@ use Psr\SimpleCache\CacheInterface;
  */
 class TlsCertificateMonitorMiddleware
 {
-    public const DEFAULT_WARNING_DAYS           = 3.0;
+    public const DEFAULT_WARNING_DAYS           = 6.0;
     public const DEFAULT_LIFETIME_FRACTION      = 0.25;
     public const DEFAULT_CHECK_INTERVAL_SECONDS = 21600; // 6 hours
     public const DEFAULT_LOG_LEVEL              = 'warning';
@@ -73,6 +71,29 @@ class TlsCertificateMonitorMiddleware
             'log_channel'            => null,
             'hosts'                  => [],
         ], $defaultOptions);
+    }
+
+    /**
+     * Factory method returning a closure suitable for HandlerStack::push().
+     *
+     * @param array<string,mixed>  $defaultOptions
+     * @param null|callable(): int $clock
+     */
+    public static function factory(array $defaultOptions = [], ?callable $clock = null): \Closure
+    {
+        if (empty($defaultOptions)) {
+            $defaultOptions = self::loadConfigOptions();
+        }
+
+        return static fn (callable $handler): self => new static($handler, $defaultOptions, $clock);
+    }
+
+    /**
+     * Clear the in-process throttle cache (primarily for testing).
+     */
+    public static function resetThrottleCache(): void
+    {
+        self::$checkedUntil = [];
     }
 
     /**
@@ -136,29 +157,6 @@ class TlsCertificateMonitorMiddleware
         };
 
         return ($this->nextHandler)($request, $options);
-    }
-
-    /**
-     * Factory method returning a closure suitable for HandlerStack::push().
-     *
-     * @param array<string,mixed>  $defaultOptions
-     * @param null|callable(): int $clock
-     */
-    public static function factory(array $defaultOptions = [], ?callable $clock = null): \Closure
-    {
-        if (empty($defaultOptions)) {
-            $defaultOptions = self::loadConfigOptions();
-        }
-
-        return static fn (callable $handler): self => new static($handler, $defaultOptions, $clock);
-    }
-
-    /**
-     * Clear the in-process throttle cache (primarily for testing).
-     */
-    public static function resetThrottleCache(): void
-    {
-        self::$checkedUntil = [];
     }
 
     /**
@@ -387,7 +385,7 @@ class TlsCertificateMonitorMiddleware
     }
 
     /**
-     * @return CacheInterface|Repository
+     * @return \Illuminate\Contracts\Cache\Repository|\Psr\SimpleCache\CacheInterface
      */
     protected function cacheStore()
     {

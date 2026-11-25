@@ -122,8 +122,8 @@ To avoid alert fatigue as public certificate lifetimes shorten (e.g. 47-day cert
 
 $$\text{threshold} = \min(\text{warning\_days},\ \text{cert\_lifetime} \times \text{lifetime\_fraction})$$
 
-With the defaults (`warning_days = 3`, `lifetime_fraction = 0.25`):
-- **Standard certificates (30–398 days)**: Warns when `<= 3` days remain.
+With the defaults (`warning_days = 6`, `lifetime_fraction = 0.25`):
+- **Standard certificates (30–398 days)**: Warns when `<= 6` days remain (covering weekends and bank holidays).
 - **Short-lived certificates (e.g. 6-day ACME)**: Warns when `<= 1.5` days (36 hours) remain.
 - Set `'lifetime_fraction' => null` to enforce a strict fixed `warning_days` threshold.
 
@@ -133,7 +133,7 @@ When a leaf or intermediate certificate is within the threshold, the middleware 
 
 ```json
 {
-  "message": "[api.example.com:443] TLS certificate expiring soon (2.1 days remaining)",
+  "message": "[api.example.com:443] TLS certificate expiring soon (4.5 days remaining)",
   "context": {
     "event": "tls_certificate_expiring",
     "tls_host": "api.example.com",
@@ -142,10 +142,10 @@ When a leaf or intermediate certificate is within the threshold, the middleware 
     "tls_cert_subject": "CN=api.example.com",
     "tls_cert_issuer": "CN=Example CA",
     "tls_starts_at": "2026-08-01T00:00:00+00:00",
-    "tls_expires_at": "2026-11-27T12:00:00+00:00",
-    "tls_days_remaining": 2.1,
-    "tls_lifetime_days": 118.5,
-    "tls_threshold_days": 3
+    "tls_expires_at": "2026-11-30T00:00:00+00:00",
+    "tls_days_remaining": 4.5,
+    "tls_lifetime_days": 121.0,
+    "tls_threshold_days": 6
   }
 }
 ```
@@ -193,7 +193,7 @@ In `config/gserverlesssupport.php`:
     ],
     'tls_monitor' => [
         'enabled'                => env('G_SERVERLESS_HTTP_TLS_MONITOR_ENABLED', true),
-        'warning_days'           => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_WARNING_DAYS', 3),
+        'warning_days'           => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_WARNING_DAYS', 6),
         'lifetime_fraction'      => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_LIFETIME_FRACTION', 0.25),
         'check_interval_seconds' => (int) env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_INTERVAL', 21600),
         'check_chain'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_CHAIN', true),

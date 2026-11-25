@@ -65,7 +65,7 @@ return [
         // Passively monitor remote TLS certificate expiration during normal HTTPS handshakes
         'tls_monitor' => [
             'enabled'                => env('G_SERVERLESS_HTTP_TLS_MONITOR_ENABLED', true),
-            'warning_days'           => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_WARNING_DAYS', 3),
+            'warning_days'           => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_WARNING_DAYS', 6),
             'lifetime_fraction'      => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_LIFETIME_FRACTION', 0.25),
             'check_interval_seconds' => (int) env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_INTERVAL', 21600),
             'check_chain'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_CHAIN', true),

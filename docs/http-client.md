@@ -2,12 +2,13 @@
 
 `HttpClientServiceProvider` provides unified Google Serverless integration for Laravel's native HTTP Client (`Illuminate\Support\Facades\Http`).
 
-It bundles four key outbound HTTP operational concerns into a single opt-in service provider:
+It bundles five key outbound HTTP operational concerns into a single opt-in service provider:
 
 1. **Automatic Connection Retries**: Automatically retries transient serverless network and TCP connection timeouts using exponential backoff with jitter (or configurable sub-second `retry_delay_ms`) via `GuzzleRetryMiddleware`, supporting integer, fractional, and sub-second `connect_timeout` values.
 2. **Pluggable Outbound Authentication**: Automatically injects Google IAP/OIDC, Google OAuth2, OAuth 2.0, OAuth 1.0a TBA, WS-Trust SAML, WSSE, mTLS, or API keys based on your domain audience map via `AuthTokenMiddleware`.
-3. **Automated SRE Error Telemetry & Deduplication**: Intercepts outbound HTTP transport drops and upstream provider errors (5xx server outages and critical 4xx authorization/quota failures), reporting them directly to **Google Cloud Error Reporting** with zero-cardinality signatures while automatically registering exception deduplication on Laravel's exception handler.
-4. **Native `Http`-Backed `SoapClient`**: Routes SOAP 1.1 and 1.2 calls through Laravel's HTTP Client pipeline with fluent SOAP header builders and `Http::fake()` support.
+3. **Passive TLS Certificate Expiry Monitoring**: Passively inspects remote server certificate chains during normal HTTPS handshakes (via libcurl `CURLOPT_CERTINFO`) with zero active probing, instance-scoped throttling, and lifetime-aware thresholds via `TlsCertificateMonitorMiddleware`.
+4. **Automated SRE Error Telemetry & Deduplication**: Intercepts outbound HTTP transport drops and upstream provider errors (5xx server outages and critical 4xx authorization/quota failures), reporting them directly to **Google Cloud Error Reporting** with zero-cardinality signatures while automatically registering exception deduplication on Laravel's exception handler.
+5. **Native `Http`-Backed `SoapClient`**: Routes SOAP 1.1 and 1.2 calls through Laravel's HTTP Client pipeline with fluent SOAP header builders and `Http::fake()` support.
 
 ---
 
@@ -19,6 +20,9 @@ It bundles four key outbound HTTP operational concerns into a single opt-in serv
   - [How Outbound Telemetry Works in Practice](#how-outbound-telemetry-works-in-practice)
   - [Google Cloud Error Reporting Aggregation Mechanics](#google-cloud-error-reporting-aggregation-mechanics)
   - [Automatic Exception Deduplication](#automatic-exception-deduplication)
+- [Passive TLS Certificate Expiry Monitoring](#passive-tls-certificate-expiry-monitoring)
+  - [Lifetime-Aware Thresholds (Short-Lived Certs)](#lifetime-aware-thresholds-short-lived-certs)
+  - [Structured Log Payload & Alerting](#structured-log-payload--alerting)
 - [Outbound Authentication & The 4-Tier Configuration Architecture](#outbound-authentication--the-4-tier-configuration-architecture)
 - [Full Configuration Reference](#full-configuration-reference)
 - [SOAP Client Support](#soap-client-support)
@@ -50,7 +54,7 @@ return [
 ];
 ```
 
-Once registered, all outbound requests executed via `Http::...` or `app(Illuminate\Http\Client\Factory::class)` automatically benefit from retries, auth injection, and error reporting telemetry.
+Once registered, all outbound requests executed via `Http::...` or `app(Illuminate\Http\Client\Factory::class)` automatically benefit from retries, auth injection, passive TLS certificate monitoring, and error reporting telemetry.
 
 ---
 
@@ -71,7 +75,7 @@ In distributed serverless architectures, external API and microservice calls are
 `OutboundHttpTelemetryListener` subscribes to Laravel's native HTTP client lifecycle events:
 
 1. **Transport / Network Failures (`ConnectionException`)**:
-   DNS lookup failures, cURL error 28 connect timeouts, and Cloud NAT port exhaustion report the raw `Illuminate\Http\Client\ConnectionException`.
+   DNS lookup failures, cURL error 28 connect timeouts, TLS handshake failures (`cURL error 60`), and Cloud NAT port exhaustion report the raw `Illuminate\Http\Client\ConnectionException`.
 2. **Transient Retries & Automatic 401 Token Refresh Retries are Non-Disruptive**:
    When `GuzzleRetryMiddleware` retries a connection timeout, or when `AuthTokenMiddleware` transparently evicts a stale token on `401 Unauthorized` and succeeds on retry, **zero exceptions are reported to Error Reporting**. SRE is only alerted if the final retry attempt still fails.
 3. **Remote Server Errors (`UpstreamServerException`)**:
@@ -101,6 +105,50 @@ Response summary:
 ### Automatic Exception Deduplication
 
 When telemetry is enabled, `HttpClientServiceProvider::boot()` automatically configures Laravel's `ExceptionHandler` with `dontReportDuplicates()` and a `dontReportWhen()` filter so domain exceptions that wrap an already-reported `HttpClientException`, `SoapTransportException`, or `OutboundAuthenticationException` (via `previous: $e`) are not reported a second time.
+
+---
+
+## Passive TLS Certificate Expiry Monitoring
+
+`TlsCertificateMonitorMiddleware` passively inspects the peer's X.509 certificate chain during normal outbound HTTPS requests — **without active probing or extra network connections**.
+
+- **Zero Steady-State Overhead**: Each `host:port` is throttled using an in-process map backed by the `instance-scoped` cache store (default `21600` seconds / 6 hours). On cache hits (~99.9% of requests), `CURLOPT_CERTINFO` is not even enabled.
+- **Keep-Alive & Test Safe**: When libcurl reuses an existing keep-alive TLS socket or when `Http::fake()` is active, `certinfo` is empty and the middleware safely no-ops without marking the host as checked (so the next fresh handshake is still inspected).
+- **Per-Request Opt-Out**: Pass `'tls_monitor_enabled' => false` in request options to skip monitoring for a specific request.
+
+### Lifetime-Aware Thresholds (Short-Lived Certs)
+
+To avoid alert fatigue as public certificate lifetimes shorten (e.g. 47-day certificates or 6-day short-lived ACME certificates that renew close to expiry), the warning threshold is computed as:
+
+$$\text{threshold} = \min(\text{warning\_days},\ \text{cert\_lifetime} \times \text{lifetime\_fraction})$$
+
+With the defaults (`warning_days = 3`, `lifetime_fraction = 0.25`):
+- **Standard certificates (30–398 days)**: Warns when `<= 3` days remain.
+- **Short-lived certificates (e.g. 6-day ACME)**: Warns when `<= 1.5` days (36 hours) remain.
+- Set `'lifetime_fraction' => null` to enforce a strict fixed `warning_days` threshold.
+
+### Structured Log Payload & Alerting
+
+When a leaf or intermediate certificate is within the threshold, the middleware emits a structured `WARNING` log (which does not pollute Cloud Error Reporting) that you can turn into a Cloud Logging log-based metric or alert policy (`jsonPayload.context.event="tls_certificate_expiring"`):
+
+```json
+{
+  "message": "[api.example.com:443] TLS certificate expiring soon (2.1 days remaining)",
+  "context": {
+    "event": "tls_certificate_expiring",
+    "tls_host": "api.example.com",
+    "tls_port": 443,
+    "tls_chain_index": 0,
+    "tls_cert_subject": "CN=api.example.com",
+    "tls_cert_issuer": "CN=Example CA",
+    "tls_starts_at": "2026-08-01T00:00:00+00:00",
+    "tls_expires_at": "2026-11-27T12:00:00+00:00",
+    "tls_days_remaining": 2.1,
+    "tls_lifetime_days": 118.5,
+    "tls_threshold_days": 3
+  }
+}
+```
 
 ---
 
@@ -142,6 +190,16 @@ In `config/gserverlesssupport.php`:
     ],
     'auth' => [
         'enabled' => env('G_SERVERLESS_HTTP_AUTH_ENABLED', true),
+    ],
+    'tls_monitor' => [
+        'enabled'                => env('G_SERVERLESS_HTTP_TLS_MONITOR_ENABLED', true),
+        'warning_days'           => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_WARNING_DAYS', 3),
+        'lifetime_fraction'      => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_LIFETIME_FRACTION', 0.25),
+        'check_interval_seconds' => (int) env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_INTERVAL', 21600),
+        'check_chain'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_CHAIN', true),
+        'log_level'              => env('G_SERVERLESS_HTTP_TLS_MONITOR_LOG_LEVEL', 'warning'),
+        'log_channel'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_LOG_CHANNEL'),
+        'hosts'                  => [],
     ],
     'telemetry' => [
         'enabled'    => env('G_SERVERLESS_HTTP_TELEMETRY_ENABLED', true),

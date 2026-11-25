@@ -1,12 +1,13 @@
 # Guzzle Integration
 
 > **Using Laravel's HTTP Client (`Http::...`)?**
-> See [docs/http-client.md](http-client.md) for the bundled `HttpClientServiceProvider`, which automatically registers retry middleware, auth token injection, and Error Reporting telemetry globally for Laravel's HTTP Client.
+> See [docs/http-client.md](http-client.md) for the bundled `HttpClientServiceProvider`, which automatically registers retry middleware, auth token injection, passive TLS certificate expiry monitoring, and Error Reporting telemetry globally for Laravel's HTTP Client.
 
 This package provides the following Guzzle middleware:
 
 * [GuzzleRetryMiddleware](guzzle.md#guzzleretrymiddleware)
 * [AuthTokenMiddleware](guzzle.md#authtokenmiddleware)
+* [TlsCertificateMonitorMiddleware](guzzle.md#tlscertificatemonitormiddleware)
 
 ### Custom Handler Stack
 
@@ -144,4 +145,36 @@ $client = new Client([
 ]);
 
 $res = $client->get('https://example-api.appspot.com/tasks/list');
+```
+
+## TlsCertificateMonitorMiddleware
+
+[TlsCertificateMonitorMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Integration/Guzzle/TlsCertificateMonitorMiddleware.php) passively monitors remote TLS certificate expiration dates during normal HTTPS handshakes (via libcurl `CURLOPT_CERTINFO`), emitting structured warning logs when a certificate is approaching expiry.
+
+Inspections are throttled per `host:port` (default 6 hours) so `CURLOPT_CERTINFO` is only enabled on cache misses, and thresholds are lifetime-aware (`min(warning_days, cert_lifetime * lifetime_fraction)`) to avoid false positives on short-lived automated certificates.
+
+### Example Usage
+
+```php
+use GuzzleHttp\Client;
+use GuzzleHttp\HandlerStack;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\TlsCertificateMonitorMiddleware;
+
+$stack = HandlerStack::create();
+$stack->push(TlsCertificateMonitorMiddleware::factory([
+    'warning_days'           => 3,
+    'lifetime_fraction'      => 0.25,
+    'check_interval_seconds' => 21600,
+]), 'tls_monitor');
+
+$client = new Client([
+    'handler' => $stack,
+]);
+
+$res = $client->get('https://api.example.com/status');
+
+// Or disable monitoring for a single request:
+$res = $client->get('https://api.example.com/status', [
+    'tls_monitor_enabled' => false,
+]);
 ```

@@ -8,6 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\GoogleOidcAuthenti
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\TlsCertificateMonitorMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\UriMatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
@@ -51,9 +52,9 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
     /**
      * Tracks HandlerStack instances that have already received INJECT_GUZZLE_MIDDLEWARE
-     * (and whether auth_token was also registered post-boot) so closures are not re-pushed on every request.
+     * (and whether auth_token / tls_monitor were also registered post-boot) so closures are not re-pushed on every request.
      *
-     * @var null|\WeakMap<HandlerStack,array{retry: bool, auth: bool}>
+     * @var null|\WeakMap<HandlerStack,array{retry: bool, auth: bool, tls_monitor: bool}>
      */
     private static ?\WeakMap $injectedStacks = null;
 
@@ -123,7 +124,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     if (empty($options['_gserverless_http_client']) && !empty(env('INJECT_GUZZLE_MIDDLEWARE', null))) {
                         if (isset($options['handler']) && $options['handler'] instanceof HandlerStack) {
                             self::$injectedStacks ??= new \WeakMap();
-                            $state = self::$injectedStacks[$options['handler']] ?? ['retry' => false, 'auth' => false];
+                            $state = self::$injectedStacks[$options['handler']] ?? ['retry' => false, 'auth' => false, 'tls_monitor' => false];
 
                             if (!$state['retry']) {
                                 $options['handler']->remove('retry');
@@ -132,16 +133,37 @@ class GuzzleInstrumentation implements InstrumentationInterface
                             }
                             $spanBuilder->setAttribute('middleware_injected.retry', 'true');
 
-                            if (!$state['auth']) {
+                            if (!$state['auth'] || !$state['tls_monitor']) {
                                 $app = app();
                                 if ($app instanceof ApplicationContract && $app->isBooted()) {
-                                    $options['handler']->remove('auth_token');
-                                    $options['handler']->push(AuthTokenMiddleware::factory(), 'auth_token');
-                                    $state['auth'] = true;
+                                    if (!$state['auth']) {
+                                        $options['handler']->remove('auth_token');
+                                        $options['handler']->push(AuthTokenMiddleware::factory(), 'auth_token');
+                                        $state['auth'] = true;
+                                    }
+
+                                    if (!$state['tls_monitor']) {
+                                        $tlsEnabled = true;
+
+                                        try {
+                                            $tlsEnabled = (bool) config('gserverlesssupport.http-client.tls_monitor.enabled', true);
+                                        } catch (\Throwable) {
+                                            $tlsEnabled = true;
+                                        }
+
+                                        if ($tlsEnabled) {
+                                            $options['handler']->remove('tls_monitor');
+                                            $options['handler']->push(TlsCertificateMonitorMiddleware::factory(), 'tls_monitor');
+                                        }
+                                        $state['tls_monitor'] = true;
+                                    }
                                 }
                             }
                             if ($state['auth']) {
                                 $spanBuilder->setAttribute('middleware_injected.auth_token', 'true');
+                            }
+                            if ($state['tls_monitor']) {
+                                $spanBuilder->setAttribute('middleware_injected.tls_monitor', 'true');
                             }
 
                             self::$injectedStacks[$options['handler']] = $state;

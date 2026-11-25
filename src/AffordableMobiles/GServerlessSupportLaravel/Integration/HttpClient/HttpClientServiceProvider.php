@@ -8,6 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Auth\Exception\OutboundAuthentic
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\TlsCertificateMonitorMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Listeners\OutboundHttpTelemetryListener;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\CertificateMaterializer;
@@ -81,6 +82,12 @@ class HttpClientServiceProvider extends ServiceProvider
         // 3. Global Auth token injection for outbound microservice and 3rd party calls
         if ($config->get('gserverlesssupport.http-client.auth.enabled', true)) {
             Http::globalMiddleware(static fn (callable $handler): callable => AuthTokenMiddleware::factory()($handler));
+        }
+
+        // 3b. Passive TLS certificate expiration monitoring on outbound HTTPS handshakes
+        if ($config->get('gserverlesssupport.http-client.tls_monitor.enabled', true)) {
+            $tlsMonitorOptions = (array) $config->get('gserverlesssupport.http-client.tls_monitor', []);
+            Http::globalMiddleware(TlsCertificateMonitorMiddleware::factory($tlsMonitorOptions));
         }
 
         // 4. Automated Error Reporting telemetry for outbound HTTP calls & exception deduplication

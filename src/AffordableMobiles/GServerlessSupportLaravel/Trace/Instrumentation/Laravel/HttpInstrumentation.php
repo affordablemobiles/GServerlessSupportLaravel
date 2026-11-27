@@ -67,22 +67,25 @@ class HttpInstrumentation implements InstrumentationInterface
             post: static function (Kernel $kernel, array $params, ?Response $response, ?\Throwable $exception): void {
                 $request  = ($params[0] instanceof Request) ? $params[0] : null;
                 $rootSpan = $request?->attributes->get(SpanInterface::class);
+                $span     = null;
 
                 while ($scope = Context::storage()->scope()) {
                     $scope->detach();
                     $span = Span::fromContext($scope->context());
 
-                    if ($exception) {
+                    if (null !== $exception && $span->isRecording()) {
                         $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
                         $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
                     }
 
-                    if ($span === $rootSpan || !$rootSpan) {
+                    if ($span === $rootSpan || (null === $rootSpan && !$span->isRecording())) {
                         break;
                     }
 
-                    $span->setStatus(StatusCode::STATUS_ERROR, 'Span abandoned due to uncaught exception or fatal error');
-                    $span->end();
+                    if ($span->isRecording()) {
+                        $span->setStatus(StatusCode::STATUS_ERROR, 'Span abandoned due to uncaught exception or fatal error');
+                        $span->end();
+                    }
                 }
 
                 if (!$scope) {

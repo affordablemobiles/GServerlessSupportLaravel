@@ -37,6 +37,38 @@ foreach ($helpers as $helper) {
 if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
     putenv('GOOGLE_CLOUD_BATCH_DAEMON_FAILURE_DIR=false');
 
+    // Register FastCGI response flush first in FIFO shutdown order so diefast() or fatal
+    // errors close the client HTTP connection before Error Reporting or OpenTelemetry run.
+    register_shutdown_function(static function (): void {
+        if (function_exists('fastcgi_finish_request')) {
+            fastcgi_finish_request();
+        }
+    });
+
+    // Properly set REMOTE_ADDR from a trustworthy source (hopefully) before Error Reporting initialises.
+    $sourceIPHeader = 'HTTP_'.strtoupper(
+        str_replace(
+            '-',
+            '_',
+            env('SOURCE_IP_HEADER', 'X-AppEngine-User-IP'),
+        ),
+    );
+
+    if (!empty($_SERVER[$sourceIPHeader])) {
+        $_SERVER['REMOTE_ADDR'] = $_SERVER[$sourceIPHeader];
+    } elseif (!empty($_SERVER['HTTP_X_APPENGINE_USER_IP'])) {
+        $_SERVER['REMOTE_ADDR'] = $_SERVER['HTTP_X_APPENGINE_USER_IP'];
+    } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+        $forwards               = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
+        $_SERVER['REMOTE_ADDR'] = trim(array_shift($forwards));
+    }
+    g_serverless_basic_log('audit', 'INFO', 'Correcting Source IP Address (REMOTE_ADDR) to '.($_SERVER['REMOTE_ADDR'] ?? ''), ['ip_address' => $_SERVER['REMOTE_ADDR'] ?? '']);
+
+    // Initialise Error Reporting before OpenTelemetry's setAutoShutdown(true) so that on
+    // fatal PHP errors, Report::shutdownHandler() logs the error and closes open spans
+    // BEFORE OpenTelemetry flushes and shuts down the exporter.
+    ErrorBootstrap::init();
+
     if (extension_loaded('opentelemetry')) {
         try {
             putenv('OTEL_PHP_DETECTORS=none');
@@ -88,16 +120,16 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 ->build()
             ;
 
+            foreach ($instrumentationList as $inst) {
+                $inst::register($instrumentation);
+            }
+
             Sdk::builder()
                 ->setTracerProvider($tracerProvider)
                 ->setPropagator($propagator)
                 ->setAutoShutdown(true)
                 ->buildAndRegisterGlobal()
             ;
-
-            foreach ($instrumentationList as $inst) {
-                $inst::register($instrumentation);
-            }
         } catch (Throwable $ex) {
             ErrorBootstrap::init();
             ErrorBootstrap::exceptionHandler($ex, 200);
@@ -107,28 +139,6 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             g_serverless_basic_log('exception', 'WARNING', 'OpenTelemetry Tracing disabled as module isn\'t loaded. Add "extension=opentelemetry.so" to "php.ini".');
         }
     }
-
-    // Set up exception logging properly...
-    ErrorBootstrap::init();
-
-    // Properly set REMOTE_ADDR from a trustworthy source (hopefully).
-    $sourceIPHeader = 'HTTP_'.strtoupper(
-        str_replace(
-            '-',
-            '_',
-            env('SOURCE_IP_HEADER', 'X-AppEngine-User-IP'),
-        ),
-    );
-
-    if (!empty($_SERVER[$sourceIPHeader])) {
-        $_SERVER['REMOTE_ADDR'] = $_SERVER[$sourceIPHeader];
-    } elseif (!empty($_SERVER['HTTP_X_APPENGINE_USER_IP'])) {
-        $_SERVER['REMOTE_ADDR'] = $_SERVER['HTTP_X_APPENGINE_USER_IP'];
-    } else {
-        $forwards               = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
-        $_SERVER['REMOTE_ADDR'] = trim(array_shift($forwards));
-    }
-    g_serverless_basic_log('audit', 'INFO', 'Correcting Source IP Address (REMOTE_ADDR) to '.$_SERVER['REMOTE_ADDR'], ['ip_address' => $_SERVER['REMOTE_ADDR']]);
 
     if (!empty($_SERVER['HTTP_X_APPENGINE_HTTPS'])) {
         // Turn HTTPS on for Laravel

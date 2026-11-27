@@ -138,7 +138,7 @@ class Report
 
         if (!($level & error_reporting())) {
             return true;
-        }\
+        }
         $message = \sprintf(
             '%s: %s in %s on line %d',
             self::getErrorPrefix($level),

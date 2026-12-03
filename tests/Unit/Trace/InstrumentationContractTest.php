@@ -170,6 +170,12 @@ final class InstrumentationContractTest extends TestCase
         // 6. Explicit propagate_hosts whitelist & false override
         self::assertTrue($method->invoke(null, new Request('GET', 'https://svc.traced.internal.net/health'), []));
         self::assertFalse($method->invoke(null, new Request('GET', 'https://blocked.traced.internal.net/health'), []));
+
+        $isMetadata = new \ReflectionMethod(GuzzleInstrumentation::class, 'isMetadataServerHost');
+        $isMetadata->setAccessible(true);
+        self::assertTrue($isMetadata->invoke(null, '169.254.169.254'));
+        self::assertTrue($isMetadata->invoke(null, 'metadata.google.internal'));
+        self::assertFalse($isMetadata->invoke(null, 'api.example.com'));
     }
 
     public function testSimpleSpanPostRecordsSanitizedExceptionAndErrorStatus(): void
@@ -180,6 +186,7 @@ final class InstrumentationContractTest extends TestCase
         $ended              = false;
 
         $mockSpan = $this->createMock(SpanInterface::class);
+        $mockSpan->method('isRecording')->willReturn(true);
         $mockSpan->method('storeInContext')->willReturnCallback(
             static fn (ContextInterface $ctx): ContextInterface => $ctx->with(ContextKeys::span(), $mockSpan)
         );

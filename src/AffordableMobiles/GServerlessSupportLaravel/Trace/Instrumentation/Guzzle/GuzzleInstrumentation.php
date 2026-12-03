@@ -70,6 +70,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
                 $propagator    = Globals::propagator();
                 $parentContext = Context::getCurrent();
+                $host          = $request->getUri()->getHost();
 
                 /** @psalm-suppress ArgumentTypeCoercion */
                 $spanBuilder = $instrumentation
@@ -82,7 +83,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     ->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $request->getProtocolVersion())
                     ->setAttribute(TraceAttributes::USER_AGENT_ORIGINAL, $request->getHeaderLine('User-Agent'))
                     ->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $request->getBody()->getSize() ?? $request->getHeaderLine('Content-Length'))
-                    ->setAttribute(TraceAttributes::SERVER_ADDRESS, $request->getUri()->getHost())
+                    ->setAttribute(TraceAttributes::SERVER_ADDRESS, $host)
                     ->setAttribute(TraceAttributes::SERVER_PORT, $request->getUri()->getPort())
                     ->setAttribute(TraceAttributes::URL_SCHEME, $request->getUri()->getScheme())
                     ->setAttribute(TraceAttributes::URL_PATH, $request->getUri()->getPath())
@@ -90,8 +91,11 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     ->setAttribute(TraceAttributes::CODE_NAMESPACE, $class)
                     ->setAttribute(TraceAttributes::CODE_FILEPATH, $filename)
                     ->setAttribute(TraceAttributes::CODE_LINENO, $lineno)
-                    ->setAttribute('stackTrace', serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)))
                 ;
+
+                if (!self::isMetadataServerHost($host)) {
+                    $spanBuilder->setAttribute('stackTrace', serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)));
+                }
 
                 if ('soap' === strtolower($request->getHeaderLine('X-Rpc-System'))) {
                     $spanBuilder->setAttribute('rpc.system', 'soap');
@@ -253,6 +257,13 @@ class GuzzleInstrumentation implements InstrumentationInterface
                 );
             }
         );
+    }
+
+    private static function isMetadataServerHost(string $host): bool
+    {
+        $normalized = strtolower(trim($host));
+
+        return '169.254.169.254' === $normalized || 'metadata.google.internal' === $normalized;
     }
 
     /**

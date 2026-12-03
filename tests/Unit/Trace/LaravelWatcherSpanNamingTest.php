@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Tests\Unit\Trace;
 
+use AffordableMobiles\GServerlessSupportLaravel\Tests\Fixtures\Http\Controllers\ShowPaymentPageController;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\RequestWatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\ViewWatcher;
 use Illuminate\Routing\Route;
@@ -55,16 +56,24 @@ final class LaravelWatcherSpanNamingTest extends TestCase
             RequestWatcher::resolveControllerTarget($standardRoute),
         );
 
-        $invokableRoute = new Route('GET', '/pay', [
-            'uses'       => 'App\\Http\\Controllers\\ShowPaymentPageController',
-            'controller' => 'App\\Http\\Controllers\\ShowPaymentPageController',
-        ]);
+        $invokableRoute = new Route('GET', '/pay', ShowPaymentPageController::class);
         self::assertSame(
             [
-                'App\\Http\\Controllers\\ShowPaymentPageController::__invoke',
+                ShowPaymentPageController::class.'::__invoke',
                 'laravel/controller [ShowPaymentPageController::__invoke]',
             ],
             RequestWatcher::resolveControllerTarget($invokableRoute),
+        );
+
+        // Also exercise bare class string in action['uses'] without '@__invoke' suffix
+        $bareInvokableRoute                   = new Route('GET', '/pay-bare', ShowPaymentPageController::class);
+        $bareInvokableRoute->action['uses']   = ShowPaymentPageController::class;
+        self::assertSame(
+            [
+                ShowPaymentPageController::class.'::__invoke',
+                'laravel/controller [ShowPaymentPageController::__invoke]',
+            ],
+            RequestWatcher::resolveControllerTarget($bareInvokableRoute),
         );
 
         $closureRoute = new Route('GET', '/health', static fn (): string => 'ok');

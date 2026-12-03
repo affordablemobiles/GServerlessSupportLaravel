@@ -118,7 +118,7 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             foreach ($preregisterList as $pre) {
                 if (in_array($pre, $instrumentationList, true)) {
                     $instrumentationList = array_filter($instrumentationList, static fn ($var) => $var !== $pre);
-                    $pre::register($instrumentation);\
+                    $pre::register($instrumentation);
                 }
             }
 

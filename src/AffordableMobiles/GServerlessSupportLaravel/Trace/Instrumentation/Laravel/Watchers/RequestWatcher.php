@@ -8,7 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Response;
 use Illuminate\Pipeline\Pipeline;
-use Illuminate\Routing\Events\\RouteMatched;
+use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Str;
@@ -73,7 +73,7 @@ class RequestWatcher extends Watcher
         hook(
             Route::class,
             'run',
-            pre: function (Route $route, array $params, string $class, string $function, ?string $filename, ?int $lineno): void {
+            pre: function (Route $route, array $params, string $class, string $function, ?string $filename, ?int $filenameLine = null): void {
                 $attributes = [];
                 $spanName   = 'laravel/controller';
 

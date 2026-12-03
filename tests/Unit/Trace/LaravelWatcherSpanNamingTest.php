@@ -29,7 +29,7 @@ final class LaravelWatcherSpanNamingTest extends TestCase
         );
         self::assertSame(
             'laravel/middleware [Anonymous]',
-            RequestWatcher::formatMiddlewareSpanName("class@anonymous\0/workspace/routes/web.php:42$1"),
+            RequestWatcher::formatMiddlewareSpanName("class@anonymous\0".'/workspace/routes/web.php:42$1'),
         );
         self::assertSame(
             'laravel/middleware',

@@ -12,6 +12,9 @@ use Google\Cloud\Storage\StorageClient;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\SDK\Common\Attribute\Attributes;
+use OpenTelemetry\SDK\Resource\ResourceInfo;
+use OpenTelemetry\SDK\Resource\ResourceInfoFactory;
 use OpenTelemetry\SDK\Sdk;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOffSampler;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
@@ -137,8 +140,35 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 $sampler = new AlwaysOnSampler();
             }
 
+            $defaultResource    = ResourceInfoFactory::defaultResource();
+            $resourceAttributes = [];
+
+            $serviceName = g_service();
+            if (is_string($serviceName) && '' !== $serviceName) {
+                if ('unknown_service:php' === $defaultResource->getAttributes()->get('service.name')) {
+                    $resourceAttributes['service.name'] = $serviceName;
+                }
+                $resourceAttributes['faas.name'] = $serviceName;
+            }
+
+            $serviceVersion = g_version();
+            if (is_string($serviceVersion) && '' !== $serviceVersion) {
+                $resourceAttributes['service.version'] = $serviceVersion;
+                $resourceAttributes['faas.version']    = $serviceVersion;
+            }
+
+            $projectId = g_project();
+            if (is_string($projectId) && '' !== $projectId) {
+                $resourceAttributes['gcp.project_id'] = $projectId;
+            }
+
+            $resource = [] !== $resourceAttributes
+                ? $defaultResource->merge(ResourceInfo::create(Attributes::create($resourceAttributes)))
+                : $defaultResource;
+
             $tracerProvider = (new TracerProviderBuilder())
                 ->addSpanProcessor($spanProcessor)
+                ->setResource($resource)
                 ->setSampler($sampler)
                 ->build()
             ;

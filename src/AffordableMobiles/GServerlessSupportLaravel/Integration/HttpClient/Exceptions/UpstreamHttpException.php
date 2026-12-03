@@ -430,7 +430,7 @@ abstract class UpstreamHttpException extends HttpClientException
 
         // 4. High-entropy hex (>=32 chars) or mixed-case alphanumeric/base64url (>=24 chars) opaque tokens
         if (
-            1 === preg_match('/^[a-fA-F0-9]{32,}$/', $decoded)
+            1    === preg_match('/^[a-fA-F0-9]{32,}$/', $decoded)
             || 1 === preg_match('/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9_-]{24,}$/', $decoded)
         ) {
             return '[REDACTED]';

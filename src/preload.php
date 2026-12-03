@@ -56,16 +56,16 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             ErrorBootstrap::shutdownHandler();
 
             if (null !== $tracerProvider) {
+                $previousErrorReporting = error_reporting(E_ALL);
                 set_error_handler([ErrorBootstrap::class, 'errorHandler']);
 
                 try {
                     $tracerProvider->shutdown();
                 } catch (Throwable $ex) {
-                    g_serverless_basic_log('exception', 'WARNING', 'OpenTelemetry TracerProvider shutdown failed: '.$ex->getMessage(), [
-                        'exception' => (string) $ex,
-                    ]);
+                    ErrorBootstrap::exceptionHandler($ex, 200, [], 'warning');
                 } finally {
                     restore_error_handler();
+                    error_reporting($previousErrorReporting);
                 }
             }
         });
@@ -127,8 +127,20 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
 
             $propagator = CloudTracePropagator::getInstance();
 
+            $exporterErrorReporter = static function (string $message, ?Throwable $exception = null): void {
+                ErrorBootstrap::exceptionHandler(
+                    $exception ?? new ErrorException($message, 0, E_USER_WARNING),
+                    200,
+                    ['exporter_warning' => $message],
+                    'warning',
+                );
+            };
+            $exporterFactory = (null !== (new ReflectionClass(SpanExporterFactory::class))->getConstructor())
+                ? new SpanExporterFactory($exporterErrorReporter)
+                : new SpanExporterFactory();
+
             $spanProcessor = new SimpleSpanProcessor(
-                (new SpanExporterFactory())->create(),
+                $exporterFactory->create(),
             );
 
             $sampler = new ParentBased(

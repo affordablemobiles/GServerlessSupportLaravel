@@ -14,6 +14,8 @@ use function OpenTelemetry\Instrumentation\hook;
 
 class ViewWatcher extends Watcher
 {
+    private const MAX_SPAN_NAME_BYTES = 125;
+
     public function __construct(
         private CachedInstrumentation $instrumentation,
     ) {}
@@ -24,11 +26,13 @@ class ViewWatcher extends Watcher
             CompilerEngine::class,
             'get',
             pre: function (CompilerEngine $engine, array $params, string $class, string $function, ?string $filename, ?int $lineno): void {
+                $path = $params[0] ?? 'unknown';
+
                 SimpleSpan::pre(
                     $this->instrumentation,
-                    'laravel/view',
+                    self::formatViewSpanName($path),
                     [
-                        'path' => $params[0] ?? 'unknown',
+                        'path' => $path,
                     ],
                 );
             },
@@ -41,11 +45,13 @@ class ViewWatcher extends Watcher
             PrecompiledEngine::class,
             'get',
             pre: function (PrecompiledEngine $engine, array $params, string $class, string $function, ?string $filename, ?int $lineno): void {
+                $path = $params[0] ?? 'unknown';
+
                 SimpleSpan::pre(
                     $this->instrumentation,
-                    'laravel/view',
+                    self::formatViewSpanName($path),
                     [
-                        'path'         => $params[0] ?? 'unknown',
+                        'path'         => $path,
                         'pre-compiled' => true,
                     ],
                 );
@@ -54,5 +60,41 @@ class ViewWatcher extends Watcher
                 SimpleSpan::post([], $exception);
             },
         );
+    }
+
+    /**
+     * Format a descriptive `laravel/view [template]` span name bounded to Cloud Trace's 128-byte limit.
+     */
+    public static function formatViewSpanName(mixed $rawPath): string
+    {
+        if (!\is_string($rawPath)) {
+            return 'laravel/view';
+        }
+
+        $normalized = str_replace('\\', '/', trim($rawPath));
+        if ('' === $normalized || 'unknown' === strtolower($normalized)) {
+            return 'laravel/view';
+        }
+
+        $viewsMarker = '/resources/views/';
+        $markerPos   = strrpos($normalized, $viewsMarker);
+        if (false !== $markerPos) {
+            $label = substr($normalized, $markerPos + \strlen($viewsMarker));
+        } elseif (str_starts_with($normalized, '/') || 1 === preg_match('/^[A-Za-z]:\//', $normalized)) {
+            $label = basename($normalized);
+        } else {
+            $label = $normalized;
+        }
+
+        if ('' === $label) {
+            return 'laravel/view';
+        }
+
+        $spanName = \sprintf('laravel/view [%s]', $label);
+        if (\strlen($spanName) <= self::MAX_SPAN_NAME_BYTES) {
+            return $spanName;
+        }
+
+        return mb_strcut($spanName, 0, self::MAX_SPAN_NAME_BYTES - 4, 'UTF-8').'...]';
     }
 }

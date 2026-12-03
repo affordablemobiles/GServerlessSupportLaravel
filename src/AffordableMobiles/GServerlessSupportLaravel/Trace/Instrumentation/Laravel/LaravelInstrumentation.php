@@ -7,7 +7,6 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Lara
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\AuthenticationWatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\CacheWatcher;
-use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\ClientRequestWatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\QueryWatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\RequestWatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\SessionWatcher;
@@ -39,7 +38,9 @@ class LaravelInstrumentation implements InstrumentationInterface
                 self::registerWatchers($application, new ViewWatcher($instrumentation));
                 self::registerWatchers($application, new SessionWatcher($instrumentation));
                 self::registerWatchers($application, new CacheWatcher());
-                self::registerWatchers($application, new ClientRequestWatcher($instrumentation));
+                // Note: ClientRequestWatcher is intentionally omitted here because GuzzleInstrumentation
+                // already hooks GuzzleHttp\ClientInterface::transfer(), which underpins both raw Guzzle and
+                // Laravel's Http client (PendingRequest). Registering both created duplicate KIND_CLIENT spans.
                 self::registerWatchers($application, new QueryWatcher($instrumentation));
                 self::registerWatchers($application, new RequestWatcher($instrumentation));
                 self::registerWatchers($application, new AuthenticationWatcher($instrumentation));

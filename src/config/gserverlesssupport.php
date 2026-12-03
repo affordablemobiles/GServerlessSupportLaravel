@@ -38,4 +38,72 @@ return [
     |
     */
     'system_cache_path' => env('G_SERVERLESS_SYSTEM_CACHE_PATH', '/tmp/cache/GServerlessSupportLaravel'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Outbound HTTP Client Integration
+    |--------------------------------------------------------------------------
+    |
+    | Configuration for HttpClientServiceProvider. Controls automatic retry
+    | of serverless connection timeouts, Google auth token injection,
+    | passive TLS certificate expiry monitoring, and outbound telemetry/error
+    | reporting for third-party HTTP calls.
+    |
+    */
+    'http-client' => [
+        // Automatically retry connection/network timeouts using exponential backoff (or custom retry.options)
+        'retry' => [
+            'enabled' => env('G_SERVERLESS_HTTP_RETRY_ENABLED', true),
+            'options' => [],
+        ],
+
+        // Automatically inject Google OIDC/OAuth2 tokens based on audience map
+        'auth' => [
+            'enabled' => env('G_SERVERLESS_HTTP_AUTH_ENABLED', true),
+        ],
+
+        // Passively monitor remote TLS certificate expiration during normal HTTPS handshakes
+        'tls_monitor' => [
+            'enabled'                => env('G_SERVERLESS_HTTP_TLS_MONITOR_ENABLED', true),
+            'warning_days'           => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_WARNING_DAYS', 6),
+            'lifetime_fraction'      => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_LIFETIME_FRACTION', 0.25),
+            'check_interval_seconds' => (int) env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_INTERVAL', 21600),
+            'check_chain'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_CHAIN', true),
+            'log_level'              => env('G_SERVERLESS_HTTP_TLS_MONITOR_LOG_LEVEL', 'warning'),
+            'log_channel'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_LOG_CHANNEL'),
+
+            // Per-host overrides (supports exact hostnames and wildcards like '*.example.com')
+            // 'hosts' => [
+            //     'legacy-partner.example.com' => [
+            //         'warning_days' => 14,
+            //     ],
+            //     '*.internal.example.com' => [
+            //         'enabled' => false,
+            //     ],
+            // ],
+            'hosts' => [],
+        ],
+
+        // Automatically report outbound connection drops and upstream 5xx/4xx errors to Error Reporting
+        'telemetry' => [
+            'enabled'    => env('G_SERVERLESS_HTTP_TELEMETRY_ENABLED', true),
+            'report_5xx' => env('G_SERVERLESS_HTTP_REPORT_5XX', true),
+            'report_4xx' => [401, 403, 429],
+
+            // Per-host overrides (supports exact hostnames and wildcards like '*.internal.net')
+            // 'hosts' => [
+            //     'api.example.com' => [
+            //         'report_5xx' => true,
+            //         'report_4xx' => [400, 401, 403, 429],
+            //     ],
+            //     '*.internal.net' => [
+            //         'report_5xx' => false,
+            //     ],
+            //     'untracked.example.com' => [
+            //         'enabled' => false,
+            //     ],
+            // ],
+            'hosts' => [],
+        ],
+    ],
 ];

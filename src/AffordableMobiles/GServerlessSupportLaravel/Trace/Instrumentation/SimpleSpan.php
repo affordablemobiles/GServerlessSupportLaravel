@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation;
 
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\Context\ContextInterface;
+use OpenTelemetry\SemConv\TraceAttributes;
 
 class SimpleSpan
 {
@@ -30,7 +34,7 @@ class SimpleSpan
         Context::storage()->attach($context);
     }
 
-    public static function post(array $attributes = []): void
+    public static function post(array $attributes = [], ?\Throwable $exception = null): void
     {
         $scope = Context::storage()->scope();
         $scope?->detach();
@@ -43,6 +47,13 @@ class SimpleSpan
 
         foreach ($attributes as $k => $v) {
             $span->setAttribute($k, $v);
+        }
+
+        if (null !== $exception) {
+            UpstreamHttpException::sanitizeExceptionChain($exception, false);
+            $sanitizedMsg = UpstreamHttpException::sanitizeTextUrls($exception->getMessage());
+            $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
+            $span->setStatus(StatusCode::STATUS_ERROR, $sanitizedMsg);
         }
 
         $span->end();

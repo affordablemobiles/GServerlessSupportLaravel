@@ -1,9 +1,13 @@
 # Guzzle Integration
 
+> **Using Laravel's HTTP Client (`Http::...`)?**
+> See [docs/http-client.md](http-client.md) for the bundled `HttpClientServiceProvider`, which automatically registers retry middleware, auth token injection, passive TLS certificate expiry monitoring, and Error Reporting telemetry globally for Laravel's HTTP Client.
+
 This package provides the following Guzzle middleware:
 
 * [GuzzleRetryMiddleware](guzzle.md#guzzleretrymiddleware)
 * [AuthTokenMiddleware](guzzle.md#authtokenmiddleware)
+* [TlsCertificateMonitorMiddleware](guzzle.md#tlscertificatemonitormiddleware)
 
 ### Custom Handler Stack
 
@@ -32,7 +36,7 @@ To enable this:
 
 ## GuzzleRetryMiddleware
 
-[GuzzleRetryMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Integration/Guzzle/GuzzleRetryMiddleware.php) will automatically retry requests (using Google's [Exponential Backoff algorithm](https://github.com/googleapis/google-cloud-php/blob/main/Core/src/ExponentialBackoff.php#L154)) that fail due to network layer failures, i.e. TCP handshake timeout, which is more commonly seen in serverless deployments than on traditional virtual machine infrastructure.
+[GuzzleRetryMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Integration/Guzzle/GuzzleRetryMiddleware.php) will automatically retry requests (using 0-indexed Google [Exponential Backoff](https://github.com/googleapis/google-cloud-php/blob/main/Core/src/ExponentialBackoff.php#L154) by default, or configurable fixed/callback millisecond delays via `retry_delay_ms`) that fail due to network-layer connection establishment failures (supports integer, fractional, and sub-second `connect_timeout` values such as `1.5` or `0.5`).
 
 ### Example Usage
 
@@ -45,11 +49,19 @@ $stack = HandlerStack::create();
 $stack->push(GuzzleRetryMiddleware::factory(), 'retry');
 
 $client = new Client([
-    'handler' => $stack,
+    'handler'            => $stack,
     'max_retry_attempts' => 2, // default 4 if unspecified
 ]);
 
 $res = $client->get('https://example-api.appspot.com/tasks/list');
+
+// Fast fail-over profile for latency-sensitive interactive requests (e.g. 1.5s connect_timeout + single 150ms retry):
+$res = $client->post('https://api.example.com/lookup', [
+    'connect_timeout'    => 1.5,
+    'timeout'            => 2.0,
+    'max_retry_attempts' => 1,
+    'retry_delay_ms'     => 150, // fixed ms (or callable(int $count, ?ResponseInterface $res): float|int)
+]);
 
 // or to disable retries for a specific request...
 $res = $client->get('https://example-api.appspot.com/tasks/list', [
@@ -59,7 +71,9 @@ $res = $client->get('https://example-api.appspot.com/tasks/list', [
 
 ## AuthTokenMiddleware
 
-[AuthTokenMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Auth/Token/Middleware/AuthTokenMiddleware.php) provides a Guzzle compatible middleware that will inject Google IAP compatible OIDC tokens, or OAuth2 tokens (compatible with Google's own APIs) into outbound requests.
+[AuthTokenMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Auth/Token/Middleware/AuthTokenMiddleware.php) provides a Guzzle compatible middleware that will inject Google IAP compatible OIDC tokens, Google OAuth2 tokens, OAuth 2.0 (RFC 6749 / RFC 7523), OAuth 1.0a TBA (RFC 5849), or custom API keys into outbound requests.
+
+> **Full Documentation**: See [docs/guzzle-auth.md](guzzle-auth.md) for detailed configuration, RFC standards, Keyless JWT signing with Google IAM, and per-request overrides.
 
 Once enabled, it looks for an "auth" value in the client options:
 * `google_oidc` for IAP compatible OIDC tokens.
@@ -90,10 +104,27 @@ return [
 
     'middleware' => [
         'audience' => [
+            // Standard exact hostname mapping
             'api.example.com'                   => '111111-aaaaaaaaa.apps.googleusercontent.com',
             'example-api.appspot.com'           => '222222-bbbbbbbbb.apps.googleusercontent.com',
 
+            // OAuth2 token injection
             'storage.googleapis.com'            => 'oauth2',
+
+            // Path-specific audience mapping (highest specificity wins)
+            'service.internal.net/v1/*'         => 'v1-audience.apps.googleusercontent.com',
+            'service.internal.net/v2/*'         => 'v2-audience.apps.googleusercontent.com',
+            'service.internal.net'              => 'default-audience.apps.googleusercontent.com',
+
+            // Wildcard host mapping
+            '*.cloudfunctions.net'              => 'cloudfunctions-audience.apps.googleusercontent.com',
+            '*.internal.net'                    => 'internal-audience.apps.googleusercontent.com',
+
+            // Or nested path mapping per host
+            'microservice.internal.net' => [
+                '/admin/*'                      => 'admin-audience.apps.googleusercontent.com',
+                '*'                             => 'general-audience.apps.googleusercontent.com',
+            ],
         ],
     ],
 ];
@@ -114,4 +145,36 @@ $client = new Client([
 ]);
 
 $res = $client->get('https://example-api.appspot.com/tasks/list');
+```
+
+## TlsCertificateMonitorMiddleware
+
+[TlsCertificateMonitorMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Integration/Guzzle/TlsCertificateMonitorMiddleware.php) passively monitors remote TLS certificate expiration dates during normal HTTPS handshakes (via libcurl `CURLOPT_CERTINFO`), emitting structured warning logs when a certificate is approaching expiry.
+
+Inspections are throttled per `host:port` (default 6 hours) so `CURLOPT_CERTINFO` is only enabled on cache misses, and thresholds are lifetime-aware (`min(warning_days, cert_lifetime * lifetime_fraction)`) to avoid false positives on short-lived automated certificates.
+
+### Example Usage
+
+```php
+use GuzzleHttp\Client;
+use GuzzleHttp\HandlerStack;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\TlsCertificateMonitorMiddleware;
+
+$stack = HandlerStack::create();
+$stack->push(TlsCertificateMonitorMiddleware::factory([
+    'warning_days'           => 6,
+    'lifetime_fraction'      => 0.25,
+    'check_interval_seconds' => 21600,
+]), 'tls_monitor');
+
+$client = new Client([
+    'handler' => $stack,
+]);
+
+$res = $client->get('https://api.example.com/status');
+
+// Or disable monitoring for a single request:
+$res = $client->get('https://api.example.com/status', [
+    'tls_monitor_enabled' => false,
+]);
 ```

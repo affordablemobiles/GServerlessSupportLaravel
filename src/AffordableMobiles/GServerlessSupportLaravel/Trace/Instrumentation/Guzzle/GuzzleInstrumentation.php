@@ -40,6 +40,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
                 $propagator    = Globals::propagator();
                 $parentContext = Context::getCurrent();
+                $host          = $request->getUri()->getHost();
 
                 /** @psalm-suppress ArgumentTypeCoercion */
                 $spanBuilder = $instrumentation
@@ -52,11 +53,14 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     ->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $request->getProtocolVersion())
                     ->setAttribute(TraceAttributes::USER_AGENT_ORIGINAL, $request->getHeaderLine('User-Agent'))
                     ->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $request->getHeaderLine('Content-Length'))
-                    ->setAttribute(TraceAttributes::SERVER_ADDRESS, $request->getUri()->getHost())
+                    ->setAttribute(TraceAttributes::SERVER_ADDRESS, $host)
                     ->setAttribute(TraceAttributes::SERVER_PORT, $request->getUri()->getPort())
                     ->setAttribute(TraceAttributes::URL_PATH, $request->getUri()->getPath())
-                    ->setAttribute('stackTrace', serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)))
                 ;
+
+                if (!self::isMetadataServerHost($host)) {
+                    $spanBuilder->setAttribute('stackTrace', serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)));
+                }
 
                 foreach ($propagator->fields() as $field) {
                     $request = $request->withoutHeader($field);
@@ -144,5 +148,12 @@ class GuzzleInstrumentation implements InstrumentationInterface
                 );
             }
         );
+    }
+
+    private static function isMetadataServerHost(string $host): bool
+    {
+        $normalized = strtolower(trim($host));
+
+        return '169.254.169.254' === $normalized || 'metadata.google.internal' === $normalized;
     }
 }

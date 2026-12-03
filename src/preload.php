@@ -143,10 +143,18 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             $defaultResource    = ResourceInfoFactory::defaultResource();
             $resourceAttributes = [];
 
+            $projectId = g_project();
+            if (is_string($projectId) && '' !== $projectId) {
+                $resourceAttributes['gcp.project_id']    = $projectId;
+                $resourceAttributes['service.namespace'] = $projectId;
+            }
+
             $serviceName = g_service();
             if (is_string($serviceName) && '' !== $serviceName) {
                 if ('unknown_service:php' === $defaultResource->getAttributes()->get('service.name')) {
-                    $resourceAttributes['service.name'] = $serviceName;
+                    $resourceAttributes['service.name'] = ('default' === $serviceName && is_string($projectId) && '' !== $projectId)
+                        ? $projectId
+                        : $serviceName;
                 }
                 $resourceAttributes['faas.name'] = $serviceName;
             }
@@ -155,11 +163,6 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             if (is_string($serviceVersion) && '' !== $serviceVersion) {
                 $resourceAttributes['service.version'] = $serviceVersion;
                 $resourceAttributes['faas.version']    = $serviceVersion;
-            }
-
-            $projectId = g_project();
-            if (is_string($projectId) && '' !== $projectId) {
-                $resourceAttributes['gcp.project_id'] = $projectId;
             }
 
             $resource = [] !== $resourceAttributes

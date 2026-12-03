@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Contracts\RequestAuthenticatorInterface;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Support\HeaderValueResolver;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\Utils;
@@ -30,6 +31,8 @@ class ApiKeyAuthenticator implements RequestAuthenticatorInterface
     public function authenticate(RequestInterface $request, array &$options = []): RequestInterface
     {
         if ('query' === $this->in) {
+            UpstreamHttpException::registerSensitiveQueryKey($this->name);
+
             $uri      = $request->getUri();
             $query    = $uri->getQuery();
             $newQuery = '' !== $query

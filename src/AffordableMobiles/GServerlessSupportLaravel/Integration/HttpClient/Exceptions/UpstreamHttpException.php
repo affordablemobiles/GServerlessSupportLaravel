@@ -24,16 +24,82 @@ abstract class UpstreamHttpException extends HttpClientException
         'refresh_token',
         'id_token',
         'auth_token',
+        'security_token',
+        'session_token',
         'client_secret',
         'consumer_secret',
         'shared_secret',
+        'token_secret',
+        'oauth_token',
+        'oauth_token_secret',
+        'oauth_signature',
         'password',
         'passwd',
         'pass',
+        'pwd',
         'secret',
+        'private_key',
         'sig',
         'signature',
+        'x-amz-signature',
+        'x-amz-security-token',
+        'x-goog-signature',
+        'code',
+        'assertion',
+        'client_assertion',
+        'jwt',
+        'samlrequest',
+        'samlresponse',
+        'credential',
+        'credentials',
+        'authorization',
+        'bearer',
+        'hmac',
+        'otp',
+        'pin',
+        'jsessionid',
+        'phpsessid',
+        'sessionid',
     ];
+
+    protected const CREDENTIAL_PATH_PREFIXES = [
+        'token',
+        'tokens',
+        'secret',
+        'secrets',
+        'api-key',
+        'api_key',
+        'apikey',
+        'password',
+        'passwords',
+        'reset-password',
+        'verify-token',
+        'magic-link',
+        'auth-token',
+    ];
+
+    protected const SAFE_CREDENTIAL_ACTION_SEGMENTS = [
+        'refresh',
+        'revoke',
+        'verify',
+        'validate',
+        'introspect',
+        'exchange',
+        'issue',
+        'status',
+        'rotate',
+        'create',
+        'new',
+        'list',
+        'check',
+    ];
+
+    /**
+     * Dynamically registered sensitive query parameter names (e.g. from ApiKeyAuthenticator with in='query').
+     *
+     * @var array<string,bool>
+     */
+    private static array $customSensitiveQueryKeys = [];
 
     public function __construct(
         public readonly Request $request,
@@ -51,6 +117,25 @@ abstract class UpstreamHttpException extends HttpClientException
     }
 
     /**
+     * Register a custom query parameter name that carries credentials so sanitizeUrl() redacts it.
+     */
+    public static function registerSensitiveQueryKey(string $name): void
+    {
+        $normalized = strtolower(trim($name));
+        if ('' !== $normalized) {
+            self::$customSensitiveQueryKeys[$normalized] = true;
+        }
+    }
+
+    /**
+     * Clear dynamically registered sensitive query parameter names (primarily for testing).
+     */
+    public static function resetCustomSensitiveQueryKeys(): void
+    {
+        self::$customSensitiveQueryKeys = [];
+    }
+
+    /**
      * Named constructor for convenience.
      */
     public static function fromResponse(
@@ -63,55 +148,112 @@ abstract class UpstreamHttpException extends HttpClientException
     }
 
     /**
-     * Redact userinfo and sensitive query-string parameters (including bracketed keys) from a URL.
+     * Redact userinfo, path-embedded secrets, and sensitive query/fragment parameters (including bracketed keys) from a URL.
      */
     public static function sanitizeUrl(string $url): string
     {
         // Strip userinfo (user:pass@)
         $sanitized = (string) preg_replace('#^([a-z][a-z0-9+.-]*://)[^/@]+@#i', '$1[REDACTED]@', $url);
 
-        if (!str_contains($sanitized, '?')) {
-            return $sanitized;
+        $fragment = '';
+        if (str_contains($sanitized, '#')) {
+            [$sanitized, $rawFrag] = explode('#', $sanitized, 2);
+            $fragment              = '#'.(str_contains($rawFrag, '=') ? self::sanitizeQueryString($rawFrag) : $rawFrag);
         }
 
-        [$base, $queryAndFragment] = explode('?', $sanitized, 2);
-        $fragment                  = '';
-        if (str_contains($queryAndFragment, '#')) {
-            [$query, $frag] = explode('#', $queryAndFragment, 2);
-            $fragment       = '#'.$frag;
+        $query = null;
+        if (str_contains($sanitized, '?')) {
+            [$base, $rawQuery] = explode('?', $sanitized, 2);
+            $query             = self::sanitizeQueryString($rawQuery);
         } else {
-            $query = $queryAndFragment;
+            $base = $sanitized;
         }
 
-        $segments = [];
-        foreach (explode('&', $query) as $segment) {
-            if ('' === $segment) {
+        if (1 === preg_match('#^([a-z][a-z0-9+.-]*://[^/]+)(/.*)$#i', $base, $matches)) {
+            $base = $matches[1].self::sanitizePath($matches[2]);
+        } elseif (!str_contains($base, '://') && str_starts_with($base, '/')) {
+            $base = self::sanitizePath($base);
+        }
+
+        return null !== $query
+            ? $base.'?'.$query.$fragment
+            : $base.$fragment;
+    }
+
+    /**
+     * Redact secrets, tokens, JWTs, matrix credentials, and high-entropy bearer strings embedded inside a URL path.
+     */
+    public static function sanitizePath(string $path): string
+    {
+        if ('' === $path || '/' === $path) {
+            return $path;
+        }
+
+        $leadingSlash  = str_starts_with($path, '/');
+        $trailingSlash = \strlen($path) > 1 && str_ends_with($path, '/');
+        $rawSegments   = explode('/', trim($path, '/'));
+
+        $sanitizedSegments      = [];
+        $redactFollowingSegment = false;
+
+        foreach ($rawSegments as $rawSegment) {
+            if ('' === $rawSegment) {
+                $sanitizedSegments[] = '';
+
                 continue;
             }
-            $parts      = explode('=', $segment, 2);
-            $name       = strtolower(rawurldecode($parts[0]));
-            $components = preg_split('/[\[\]]+/', $name, -1, PREG_SPLIT_NO_EMPTY) ?: [$name];
 
-            $isSensitive = false;
-            foreach ($components as $comp) {
-                if (
-                    \in_array($comp, self::SENSITIVE_QUERY_KEYS, true)
-                    || 1 === preg_match('/(secret|password|passwd|token|api[-_]?key|signature|sig)$/i', $comp)
-                ) {
-                    $isSensitive = true;
+            // Separate matrix parameters (;key=val) from the path segment itself
+            $matrixParts  = explode(';', $rawSegment);
+            $baseSegment  = array_shift($matrixParts) ?? '';
+            $cleanMatrix  = [];
 
-                    break;
+            foreach ($matrixParts as $matrixParam) {
+                if (str_contains($matrixParam, '=')) {
+                    [$mKey, $mVal] = explode('=', $matrixParam, 2);
+                    $cleanMatrix[] = self::isSensitiveParameterName($mKey)
+                        ? $mKey.'=[REDACTED]'
+                        : $mKey.'='.self::sanitizePathSegmentValue($mVal);
+                } else {
+                    $cleanMatrix[] = self::sanitizePathSegmentValue($matrixParam);
                 }
             }
 
-            if ($isSensitive) {
-                $segments[] = $parts[0].'=[REDACTED]';
+            $decodedLower = strtolower(rawurldecode($baseSegment));
+
+            if ($redactFollowingSegment) {
+                $redactFollowingSegment = false;
+
+                if (!\in_array($decodedLower, self::SAFE_CREDENTIAL_ACTION_SEGMENTS, true)) {
+                    $baseSegment = '[REDACTED]';
+                }
+            } elseif (str_contains($baseSegment, '=')) {
+                [$segKey, $segVal] = explode('=', $baseSegment, 2);
+                $baseSegment       = self::isSensitiveParameterName($segKey)
+                    ? $segKey.'=[REDACTED]'
+                    : $segKey.'='.self::sanitizePathSegmentValue($segVal);
             } else {
-                $segments[] = $segment;
+                $baseSegment = self::sanitizePathSegmentValue($baseSegment);
             }
+
+            if (\in_array($decodedLower, self::CREDENTIAL_PATH_PREFIXES, true)) {
+                $redactFollowingSegment = true;
+            }
+
+            $rebuilt             = [] !== $cleanMatrix ? $baseSegment.';'.implode(';', $cleanMatrix) : $baseSegment;
+            $sanitizedSegments[] = $rebuilt;
         }
 
-        return $base.'?'.implode('&', $segments).$fragment;
+        $result = implode('/', $sanitizedSegments);
+
+        if ($leadingSlash) {
+            $result = '/'.$result;
+        }
+        if ($trailingSlash && !str_ends_with($result, '/')) {
+            $result .= '/';
+        }
+
+        return $result;
     }
 
     /**
@@ -187,7 +329,7 @@ abstract class UpstreamHttpException extends HttpClientException
             'http_host'   => $this->getHost(),
             'http_method' => $this->request->method(),
             'http_url'    => self::sanitizeUrl($this->request->url()),
-            'http_path'   => parse_url($this->request->url(), PHP_URL_PATH) ?? '/',
+            'http_path'   => self::sanitizePath(parse_url($this->request->url(), PHP_URL_PATH) ?? '/'),
             'http_status' => $this->getStatus(),
         ];
     }
@@ -216,5 +358,84 @@ abstract class UpstreamHttpException extends HttpClientException
         return null !== $bodySummary
             ? \sprintf("%s\n%s\nResponse summary:\n%s", $firstLine, $urlLine, self::sanitizeTextUrls($bodySummary))
             : \sprintf("%s\n%s", $firstLine, $urlLine);
+    }
+
+    private static function sanitizeQueryString(string $query): string
+    {
+        $segments = [];
+        foreach (explode('&', $query) as $segment) {
+            if ('' === $segment) {
+                continue;
+            }
+            $parts = explode('=', $segment, 2);
+            if (self::isSensitiveParameterName($parts[0])) {
+                $segments[] = $parts[0].'=[REDACTED]';
+            } else {
+                $segments[] = $segment;
+            }
+        }
+
+        return implode('&', $segments);
+    }
+
+    private static function isSensitiveParameterName(string $rawKey): bool
+    {
+        $decoded = strtolower(trim(rawurldecode($rawKey)));
+        if ('' === $decoded) {
+            return false;
+        }
+
+        if (isset(self::$customSensitiveQueryKeys[$decoded])) {
+            return true;
+        }
+
+        $components = preg_split('/[\[\]]+/', $decoded, -1, PREG_SPLIT_NO_EMPTY) ?: [$decoded];
+
+        foreach ($components as $comp) {
+            if (
+                isset(self::$customSensitiveQueryKeys[$comp])
+                || \in_array($comp, self::SENSITIVE_QUERY_KEYS, true)
+                || 1 === preg_match('/(secret|password|passwd|pwd|token|api[-_]?key|signature|sig|credential|assertion)$/i', $comp)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function sanitizePathSegmentValue(string $segment): string
+    {
+        $decoded = rawurldecode($segment);
+
+        // 1. JWTs (header.payload.signature)
+        if (1 === preg_match('/^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/', $decoded)) {
+            return '[REDACTED]';
+        }
+
+        // 2. Telegram / Bot-style inline path credentials (e.g. bot123456:ABC-DEF...)
+        if (1 === preg_match('/^bot\d+:[A-Za-z0-9_-]{6,}$/i', $decoded)) {
+            return 'bot[REDACTED]';
+        }
+
+        // 3. Well-known API key / webhook secret prefixes
+        if (1 === preg_match('/^(?:sk|pk|rk|ak|whsec|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs]|ya29)[-_][A-Za-z0-9_-]{8,}$/', $decoded)) {
+            return '[REDACTED]';
+        }
+
+        // Preserve emails, domain names, and filenames with extensions (e.g. sa@proj.iam.gserviceaccount.com:signBlob, schema.xsd)
+        if (str_contains($decoded, '@') || str_contains($decoded, '.')) {
+            return $segment;
+        }
+
+        // 4. High-entropy hex (>=32 chars) or mixed-case alphanumeric/base64url (>=24 chars) opaque tokens
+        if (
+            1 === preg_match('/^[a-fA-F0-9]{32,}$/', $decoded)
+            || 1 === preg_match('/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9_-]{24,}$/', $decoded)
+        ) {
+            return '[REDACTED]';
+        }
+
+        return $segment;
     }
 }

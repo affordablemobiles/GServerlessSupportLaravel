@@ -34,6 +34,8 @@ class GuzzleInstrumentation implements InstrumentationInterface
     /** @psalm-suppress ArgumentTypeCoercion */
     public const NAME = 'guzzle';
 
+    private const MAX_SPAN_NAME_BYTES = 125;
+
     /**
      * Sensitive request headers that should be redacted if captured via TRACE_GUZZLE_HTTP_REQUEST_HEADERS.
      *
@@ -86,7 +88,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     ->setAttribute(TraceAttributes::SERVER_ADDRESS, $host)
                     ->setAttribute(TraceAttributes::SERVER_PORT, $request->getUri()->getPort())
                     ->setAttribute(TraceAttributes::URL_SCHEME, $request->getUri()->getScheme())
-                    ->setAttribute(TraceAttributes::URL_PATH, $request->getUri()->getPath())
+                    ->setAttribute(TraceAttributes::URL_PATH, UpstreamHttpException::sanitizePath($request->getUri()->getPath()))
                     ->setAttribute(TraceAttributes::CODE_FUNCTION, $function)
                     ->setAttribute(TraceAttributes::CODE_NAMESPACE, $class)
                     ->setAttribute(TraceAttributes::CODE_FILEPATH, $filename)
@@ -101,7 +103,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     $spanBuilder->setAttribute('rpc.system', 'soap');
                     $soapAction = $request->getHeaderLine('X-Soap-Action');
                     if ('' !== $soapAction) {
-                        $spanBuilder->setAttribute('rpc.method', $soapAction);
+                        $spanBuilder->setAttribute('rpc.method', UpstreamHttpException::sanitizeTextUrls($soapAction));
                     }
                 }
 
@@ -222,6 +224,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
                         if ($request instanceof RequestInterface) {
                             $finalRequest = AuthTokenMiddleware::getSentRequest($response) ?? $request;
                             $span->setAttribute(TraceAttributes::URL_FULL, UpstreamHttpException::sanitizeUrl((string) $finalRequest->getUri()));
+                            $span->setAttribute(TraceAttributes::URL_PATH, UpstreamHttpException::sanitizePath($finalRequest->getUri()->getPath()));
                             $span->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $finalRequest->getBody()->getSize() ?? $finalRequest->getHeaderLine('Content-Length'));
                         }
 
@@ -267,19 +270,52 @@ class GuzzleInstrumentation implements InstrumentationInterface
     }
 
     /**
-     * Resolve descriptive span name preserving GuzzleHttp/request for raw Guzzle
-     * and adding SOAP RPC action visibility when present.
+     * Resolve `{VERB} {TARGET}` span name (e.g. `POST sapi.iap.amlsso.uk/emarsys/register-interest`)
+     * while stripping userinfo, query strings, and fragments, redacting path-embedded secrets,
+     * and capping length safely below Cloud Trace's 128-byte span name ceiling.
      */
     private static function resolveSpanName(RequestInterface $request): string
     {
+        $method = strtoupper(trim($request->getMethod()));
+        if ('' === $method) {
+            $method = 'HTTP';
+        }
+
+        $uri     = $request->getUri();
+        $host    = strtolower(trim($uri->getHost()));
+        $rawPath = $uri->getPath();
+        $path    = '' !== $rawPath ? UpstreamHttpException::sanitizePath($rawPath) : '';
+
+        if ('' !== $path && !str_starts_with($path, '/')) {
+            $path = '/'.$path;
+        }
+
+        if ('' !== $host) {
+            $target = $host.$path;
+        } elseif ('' !== $path) {
+            $target = $path;
+        } else {
+            $target = '/';
+        }
+
+        $spanName = \sprintf('%s %s', $method, $target);
+
         if ('soap' === strtolower($request->getHeaderLine('X-Rpc-System'))) {
             $action = trim($request->getHeaderLine('X-Soap-Action'), '" ');
             if ('' !== $action) {
-                return \sprintf('GuzzleHttp/request [%s]', $action);
+                $sanitizedAction = UpstreamHttpException::sanitizeTextUrls($action);
+                $unprefixed      = str_contains($sanitizedAction, '#')
+                    ? substr($sanitizedAction, (int) strrpos($sanitizedAction, '#') + 1)
+                    : $sanitizedAction;
+                $spanName = \sprintf('%s [%s]', $spanName, '' !== $unprefixed ? $unprefixed : $sanitizedAction);
             }
         }
 
-        return 'GuzzleHttp/request';
+        if (\strlen($spanName) > self::MAX_SPAN_NAME_BYTES) {
+            $spanName = mb_strcut($spanName, 0, self::MAX_SPAN_NAME_BYTES - 3, 'UTF-8').'...';
+        }
+
+        return $spanName;
     }
 
     /**

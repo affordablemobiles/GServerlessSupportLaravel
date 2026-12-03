@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Tests\Unit\Trace;
 
+use AffordableMobiles\GServerlessSupportLaravel\Auth\Outbound\ApiKeyAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Integration\HttpClient\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle\GuzzleInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
@@ -38,6 +40,7 @@ final class InstrumentationContractTest extends TestCase
     protected function tearDown(): void
     {
         OutboundAuth::clearRequestMap();
+        UpstreamHttpException::resetCustomSensitiveQueryKeys();
         parent::tearDown();
     }
 
@@ -176,6 +179,85 @@ final class InstrumentationContractTest extends TestCase
         self::assertTrue($isMetadata->invoke(null, '169.254.169.254'));
         self::assertTrue($isMetadata->invoke(null, 'metadata.google.internal'));
         self::assertFalse($isMetadata->invoke(null, 'api.example.com'));
+    }
+
+    public function testGuzzleSpanNameUsesVerbAndSanitizedTargetWithoutLeakingSecrets(): void
+    {
+        $resolveSpanName = new \ReflectionMethod(GuzzleInstrumentation::class, 'resolveSpanName');
+        $resolveSpanName->setAccessible(true);
+
+        // 1. Strips userinfo, query-string credentials, and fragment tokens from span name
+        $reqWithQueryAndUserinfo = new Request(
+            'post',
+            'https://admin:supersecret@sapi.iap.amlsso.uk/emarsys/register-interest?api_key=topsecret123&credentials%5Bpassword%5D=shh#access_token=fragtoken999'
+        );
+        $spanName1 = $resolveSpanName->invoke(null, $reqWithQueryAndUserinfo);
+        self::assertSame('POST sapi.iap.amlsso.uk/emarsys/register-interest', $spanName1);
+        self::assertStringNotContainsString('supersecret', $spanName1);
+        self::assertStringNotContainsString('topsecret123', $spanName1);
+        self::assertStringNotContainsString('fragtoken999', $spanName1);
+
+        $sanitizedUrl1 = UpstreamHttpException::sanitizeUrl((string) $reqWithQueryAndUserinfo->getUri());
+        self::assertSame(
+            'https://[REDACTED]@sapi.iap.amlsso.uk/emarsys/register-interest?api_key=[REDACTED]&credentials%5Bpassword%5D=[REDACTED]#access_token=[REDACTED]',
+            $sanitizedUrl1
+        );
+
+        // 2. Redacts path-embedded secrets (bot tokens, JWTs, /tokens/<val>, matrix params, and hex/opaque secrets)
+        $botReq = new Request('POST', 'https://api.telegram.org/bot123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11/sendMessage');
+        self::assertSame('POST api.telegram.org/bot[REDACTED]/sendMessage', $resolveSpanName->invoke(null, $botReq));
+        self::assertSame('https://api.telegram.org/bot[REDACTED]/sendMessage', UpstreamHttpException::sanitizeUrl((string) $botReq->getUri()));
+
+        $jwtPathReq = new Request(
+            'GET',
+            'https://auth.example.com/v1/tokens/eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U/introspect'
+        );
+        self::assertSame('GET auth.example.com/v1/tokens/[REDACTED]/introspect', $resolveSpanName->invoke(null, $jwtPathReq));
+
+        $matrixAndHexReq = new Request(
+            'GET',
+            'https://hooks.example.com/orders;jsessionid=my-session-secret/0123456789abcdef0123456789abcdef'
+        );
+        self::assertSame('GET hooks.example.com/orders;jsessionid=[REDACTED]/[REDACTED]', $resolveSpanName->invoke(null, $matrixAndHexReq));
+
+        // 3. Preserves normal kebab-case slugs, metadata server paths, and GCP IAM service account endpoints
+        $iamReq = new Request(
+            'POST',
+            'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/signer@example.iam.gserviceaccount.com:signBlob'
+        );
+        self::assertSame(
+            'POST iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/signer@example.iam.gserviceaccount.com:signBlob',
+            $resolveSpanName->invoke(null, $iamReq)
+        );
+
+        $metadataReq = new Request(
+            'GET',
+            'http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token?scopes=https://www.googleapis.com/auth/cloud-platform'
+        );
+        self::assertSame(
+            'GET 169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token',
+            $resolveSpanName->invoke(null, $metadataReq)
+        );
+
+        // 4. Appends unprefixed SOAP action when X-Rpc-System=soap and caps names <= 125 bytes
+        $soapReq = new Request('POST', 'https://rig.partner.example.com/GetRetentionEligibility', [
+            'X-Rpc-System'  => 'soap',
+            'X-Soap-Action' => '"http://xmlns.partner.example.com/Retention#GetEligibility"',
+        ]);
+        self::assertSame('POST rig.partner.example.com/GetRetentionEligibility [GetEligibility]', $resolveSpanName->invoke(null, $soapReq));
+
+        $longPathReq  = new Request('GET', 'https://api.example.com/'.str_repeat('segment-alpha/', 15));
+        $longSpanName = $resolveSpanName->invoke(null, $longPathReq);
+        self::assertLessThanOrEqual(125, \strlen($longSpanName));
+        self::assertStringEndsWith('...', $longSpanName);
+
+        // 5. Dynamically registers custom query API key parameter names from ApiKeyAuthenticator(in: 'query')
+        $queryAuth     = new ApiKeyAuthenticator(key: 'ultra-secret-999', name: 'partner_custom_code', in: 'query');
+        $authenticated = $queryAuth->authenticate(new Request('GET', 'https://api.partner.com/v1/lookup?sku=iphone'));
+        self::assertSame(
+            'https://api.partner.com/v1/lookup?sku=iphone&partner_custom_code=[REDACTED]',
+            UpstreamHttpException::sanitizeUrl((string) $authenticated->getUri())
+        );
     }
 
     public function testSimpleSpanPostRecordsSanitizedExceptionAndErrorStatus(): void

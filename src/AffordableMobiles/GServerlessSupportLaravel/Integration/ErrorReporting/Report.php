@@ -22,14 +22,15 @@ class Report
     /** @var PsrLogger */
     public static $psrLogger;
 
-    private static bool $initialized = false;
+    private static bool $initialized     = false;
+    private static bool $shutdownHandled = false;
 
     /**
      * Register hooks for error reporting.
      *
      * @codeCoverageIgnore
      */
-    public static function init(?PsrLogger $psrLogger = null): void
+    public static function init(?PsrLogger $psrLogger = null, bool $registerShutdownHandler = true): void
     {
         if (self::$initialized && null === $psrLogger) {
             return;
@@ -45,7 +46,9 @@ class Report
         ;
 
         if (!self::$initialized) {
-            register_shutdown_function([self::class, 'shutdownHandler']);
+            if ($registerShutdownHandler) {
+                register_shutdown_function([self::class, 'shutdownHandler']);
+            }
             set_exception_handler([self::class, 'exceptionHandler']);
             set_error_handler([self::class, 'errorHandler']);
             self::$initialized = true;
@@ -214,6 +217,11 @@ class Report
      */
     public static function shutdownHandler(): void
     {
+        if (self::$shutdownHandled) {
+            return;
+        }
+        self::$shutdownHandled = true;
+
         if ($err = error_get_last()) {
             switch ($err['type']) {
                 case E_ERROR:

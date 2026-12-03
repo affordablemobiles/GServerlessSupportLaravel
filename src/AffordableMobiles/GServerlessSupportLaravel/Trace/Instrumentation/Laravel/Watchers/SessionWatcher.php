@@ -26,7 +26,7 @@ class SessionWatcher extends Watcher
                 SimpleSpan::pre($this->instrumentation, 'laravel/session/start', []);
             },
             post: static function (Store $store, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -37,7 +37,7 @@ class SessionWatcher extends Watcher
                 SimpleSpan::pre($this->instrumentation, 'laravel/session/save', []);
             },
             post: static function (Store $store, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -53,7 +53,12 @@ class SessionWatcher extends Watcher
                 SimpleSpan::pre($this->instrumentation, 'laravel/session/destroy', []);
             },
             post: static function (Store $store, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                $destroy = $params[0] ?? false;
+                if (!$destroy) {
+                    return;
+                }
+
+                SimpleSpan::post([], $exception);
             },
         );
     }

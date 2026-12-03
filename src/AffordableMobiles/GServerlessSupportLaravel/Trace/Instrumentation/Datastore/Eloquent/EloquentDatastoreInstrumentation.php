@@ -34,7 +34,7 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'datastore/lookup', $attributes);
             },
             post: static function (BaseDatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -88,7 +88,7 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'datastore/runQuery', $attributes);
             },
             post: static function (BaseDatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -106,7 +106,7 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'datastore/insert', $attributes);
             },
             post: static function (DatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -124,7 +124,7 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'datastore/upsert', $attributes);
             },
             post: static function (DatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -142,7 +142,7 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'datastore/delete', $attributes);
             },
             post: static function (DatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }

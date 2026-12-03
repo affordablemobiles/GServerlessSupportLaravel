@@ -50,7 +50,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                         'db.host'                     => \is_array($config['host'] ?? null)
                             ? implode(',', $config['host'])
                             : ($config['host'] ?? null),
-                        'db.port'                     => $config['port'] ?? null,
+                        'db.port' => $config['port'] ?? null,
                     ]));
                 } catch (\Throwable $ex) {
                     report($ex);
@@ -59,7 +59,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Connection $connection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -80,7 +80,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Connection $connection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -101,7 +101,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Connection $connection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -122,7 +122,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Connection $connection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -156,7 +156,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Client $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }
@@ -199,7 +199,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                     }
                 },
                 post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 },
             );
         }
@@ -248,7 +248,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                     }
                 },
                 post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 },
             );
         }
@@ -279,7 +279,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                     }
                 },
                 post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 },
             );
         }
@@ -301,7 +301,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -310,9 +310,9 @@ class MongoDBInstrumentation implements InstrumentationInterface
             'rename',
             pre: static function (Collection $collection, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 try {
-                    $attributes                                = self::collectionAttributes($collection, 'rename');
-                    $attributes['stackTrace']                  = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-                    $attributes['db.target_collection.name']   = $params[0] ?? '';
+                    $attributes                              = self::collectionAttributes($collection, 'rename');
+                    $attributes['stackTrace']                = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+                    $attributes['db.target_collection.name'] = $params[0] ?? '';
 
                     SimpleSpan::pre($instrumentation, self::spanName($collection, 'rename'), $attributes);
                 } catch (\Throwable $ex) {
@@ -322,7 +322,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }
@@ -346,7 +346,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -367,7 +367,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -388,7 +388,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -408,7 +408,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -429,7 +429,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -455,7 +455,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                     }
                 },
                 post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 },
             );
         }
@@ -467,10 +467,10 @@ class MongoDBInstrumentation implements InstrumentationInterface
     private static function collectionAttributes(Collection $collection, string $operation): array
     {
         return array_filter([
-            TraceAttributes::DB_SYSTEM           => 'mongodb',
-            TraceAttributes::DB_NAMESPACE        => $collection->getDatabaseName(),
-            TraceAttributes::DB_COLLECTION_NAME  => $collection->getCollectionName(),
-            TraceAttributes::DB_OPERATION_NAME   => $operation,
+            TraceAttributes::DB_SYSTEM          => 'mongodb',
+            TraceAttributes::DB_NAMESPACE       => $collection->getDatabaseName(),
+            TraceAttributes::DB_COLLECTION_NAME => $collection->getCollectionName(),
+            TraceAttributes::DB_OPERATION_NAME  => $operation,
         ]);
     }
 

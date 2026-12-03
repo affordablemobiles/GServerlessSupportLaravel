@@ -37,12 +37,20 @@ foreach ($helpers as $helper) {
 if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
     putenv('GOOGLE_CLOUD_BATCH_DAEMON_FAILURE_DIR=false');
 
-    // Register FastCGI response flush first in FIFO shutdown order so diefast() or fatal
-    // errors close the client HTTP connection before Error Reporting or OpenTelemetry run.
-    register_shutdown_function(static function (): void {
-        if (function_exists('fastcgi_finish_request')) {
-            fastcgi_finish_request();
-        }
+    $tracerProvider = null;
+
+    // Defer FastCGI flush, fatal-error span cleanup, and trace export until after any
+    // shutdown handlers registered later in the request (such as Laravel's
+    // HandleExceptions::handleShutdown(), which renders fatal 500 error responses) run.
+    register_shutdown_function(static function () use (&$tracerProvider): void {
+        register_shutdown_function(static function () use (&$tracerProvider): void {
+            if (function_exists('fastcgi_finish_request')) {
+                fastcgi_finish_request();
+            }
+
+            ErrorBootstrap::shutdownHandler();
+            $tracerProvider?->shutdown();
+        });
     });
 
     // Properly set REMOTE_ADDR from a trustworthy source (hopefully) before Error Reporting initialises.
@@ -64,10 +72,10 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
     }
     g_serverless_basic_log('audit', 'INFO', 'Correcting Source IP Address (REMOTE_ADDR) to '.($_SERVER['REMOTE_ADDR'] ?? ''), ['ip_address' => $_SERVER['REMOTE_ADDR'] ?? '']);
 
-    // Initialise Error Reporting before OpenTelemetry's setAutoShutdown(true) so that on
-    // fatal PHP errors, Report::shutdownHandler() logs the error and closes open spans
-    // BEFORE OpenTelemetry flushes and shuts down the exporter.
-    ErrorBootstrap::init();
+    // Initialise Error Reporting without registering an early shutdown callback; the
+    // deferred shutdown handler above invokes ErrorBootstrap::shutdownHandler() right
+    // after Laravel renders any fatal response and before OpenTelemetry flushes spans.
+    ErrorBootstrap::init(null, false);
 
     if (extension_loaded('opentelemetry')) {
         try {
@@ -120,18 +128,21 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 ->build()
             ;
 
-            foreach ($instrumentationList as $inst) {
-                $inst::register($instrumentation);
-            }
-
+            // Install the tracer provider globally BEFORE registering instrumentations so
+            // eager spans (such as LaravelBootInstrumentation's laravel/bootstrap) resolve
+            // the configured provider instead of the default no-op provider.
             Sdk::builder()
                 ->setTracerProvider($tracerProvider)
                 ->setPropagator($propagator)
-                ->setAutoShutdown(true)
+                ->setAutoShutdown(false)
                 ->buildAndRegisterGlobal()
             ;
+
+            foreach ($instrumentationList as $inst) {
+                $inst::register($instrumentation);
+            }
         } catch (Throwable $ex) {
-            ErrorBootstrap::init();
+            ErrorBootstrap::init(null, false);
             ErrorBootstrap::exceptionHandler($ex, 200);
         }
     } else {

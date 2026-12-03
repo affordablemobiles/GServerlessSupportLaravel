@@ -6,7 +6,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Lara
 
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use AffordableMobiles\GServerlessSupportLaravel\View\Engines\CompilerEngine as PrecompiledEngine;
-use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Contracts\Foundation\\Application;
 use Illuminate\View\Engines\CompilerEngine;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 
@@ -33,7 +33,7 @@ class ViewWatcher extends Watcher
                 );
             },
             post: static function (CompilerEngine $engine, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -51,7 +51,7 @@ class ViewWatcher extends Watcher
                 );
             },
             post: static function (PrecompiledEngine $engine, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }

@@ -26,7 +26,7 @@ class GDSInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, \sprintf('GDS/execute/%s', $params[0] ?? 'unknown'), []);
             },
             post: static function (Gateway $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -37,7 +37,7 @@ class GDSInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'GDS/fetchByKeyPart', []);
             },
             post: static function (Gateway $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -48,7 +48,7 @@ class GDSInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'GDS/upsert', []);
             },
             post: static function (Gateway $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -59,7 +59,7 @@ class GDSInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'GDS/gql', []);
             },
             post: static function (Gateway $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -70,7 +70,7 @@ class GDSInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, \sprintf('GDS/execute/%s', $params[0] ?? 'unknown'), []);
             },
             post: static function (GatewayREST $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -81,7 +81,7 @@ class GDSInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'GDS/fetchByKeyPart', []);
             },
             post: static function (GatewayREST $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -92,7 +92,7 @@ class GDSInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'GDS/upsert', []);
             },
             post: static function (GatewayREST $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -103,7 +103,7 @@ class GDSInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'GDS/gql', []);
             },
             post: static function (GatewayREST $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }

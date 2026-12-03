@@ -34,7 +34,7 @@ class QueryWatcher extends Watcher
                 ]);
             },
             post: static function (ConnectorInterface $conn, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -59,10 +59,12 @@ class QueryWatcher extends Watcher
                     ]);
                 } catch (\Throwable $e) {
                     report($e);
+
+                    SimpleSpan::pre($this->instrumentation, 'sql ');
                 }
             },
             post: static function (Connection $conn, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }

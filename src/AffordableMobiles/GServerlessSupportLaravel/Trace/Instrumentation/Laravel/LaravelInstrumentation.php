@@ -27,7 +27,7 @@ class LaravelInstrumentation implements InstrumentationInterface
 
     public static function registerWatchers(Application $app, Watcher $watcher): void
     {
-        $watcher->register($app);
+        $watcher->register($app);\
     }
 
     public static function register(CachedInstrumentation $instrumentation): void
@@ -53,7 +53,7 @@ class LaravelInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'laravel/terminate', []);
             },
             post: static function (Kernel $kernel, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 

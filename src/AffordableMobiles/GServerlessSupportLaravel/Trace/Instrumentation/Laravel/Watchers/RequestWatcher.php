@@ -55,7 +55,7 @@ class RequestWatcher extends Watcher
                 SimpleSpan::pre($this->instrumentation, 'laravel/router', []);
             },
             post: static function (Router $router, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -68,8 +68,8 @@ class RequestWatcher extends Watcher
                 try {
                     $class = $route->getControllerClass();
                     if (!empty($class)) {
-                        $callback                = Str::parseCallback($route->action['uses']);
-                        $attributes['callable']  = $class.'::'.$callback[1];
+                        $callback               = Str::parseCallback($route->action['uses']);
+                        $attributes['callable'] = $class.'::'.$callback[1];
                     } else {
                         $attributes['callable'] = 'Closure';
                     }
@@ -84,7 +84,7 @@ class RequestWatcher extends Watcher
                 );
             },
             post: static function (Route $route, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -95,7 +95,7 @@ class RequestWatcher extends Watcher
                 SimpleSpan::pre($this->instrumentation, 'laravel/response/send', []);
             },
             post: static function (Response $resp, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -140,7 +140,7 @@ class RequestWatcher extends Watcher
                 );
             },
             post: static function (mixed $middleware, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             }
         );
     }

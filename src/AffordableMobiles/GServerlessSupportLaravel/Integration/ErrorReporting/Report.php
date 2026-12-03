@@ -8,6 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Log\Metadata\MetadataProvider;
 use Google\Cloud\Logging\LoggingClient;
 use Google\Cloud\Logging\PsrLogger;
 use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use Psr\Log\LogLevel;
@@ -211,6 +212,28 @@ class Report
         return true;
     }
 
+    public static function attachFatalErrorIfPresent(SpanInterface $span): void
+    {
+        if (!$span->isRecording()) {
+            return;
+        }
+
+        $err = error_get_last();
+        if (null === $err || !\in_array($err['type'], [E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR, E_USER_ERROR], true)) {
+            return;
+        }
+
+        $message = \sprintf(
+            '%s: %s in %s on line %d',
+            self::getErrorPrefix($err['type']),
+            $err['message'],
+            $err['file'],
+            $err['line']
+        );
+
+        self::attachFatalErrorToSpan($span, $message, $err);
+    }
+
     /**
      * Called at exit, to check there's a fatal error and report the error if
      * any.
@@ -228,6 +251,7 @@ class Report
                 case E_PARSE:
                 case E_COMPILE_ERROR:
                 case E_CORE_ERROR:
+                case E_USER_ERROR:
                     $message = \sprintf(
                         '%s: %s in %s on line %d',
                         self::getErrorPrefix($err['type']),
@@ -370,6 +394,17 @@ class Report
         }
     }
 
+    private static function attachFatalErrorToSpan(SpanInterface $span, string $message, array $err): void
+    {
+        $span->addEvent('exception', [
+            'exception.type'     => self::getErrorPrefix($err['type']),
+            'exception.message'  => $message,
+            'exception.filepath' => (string) ($err['file'] ?? ''),
+            'exception.lineno'   => (int) ($err['line'] ?? 0),
+        ]);
+        $span->setStatus(StatusCode::STATUS_ERROR, $message);
+    }
+
     private static function closeOpenSpansOnFatalError(string $message, array $err): void
     {
         while ($scope = Context::storage()->scope()) {
@@ -377,13 +412,7 @@ class Report
             $span = Span::fromContext($scope->context());
 
             if ($span->isRecording()) {
-                $span->addEvent('exception', [
-                    'exception.type'     => self::getErrorPrefix($err['type']),
-                    'exception.message'  => $message,
-                    'exception.filepath' => (string) ($err['file'] ?? ''),
-                    'exception.lineno'   => (int) ($err['line'] ?? 0),
-                ]);
-                $span->setStatus(StatusCode::STATUS_ERROR, $message);
+                self::attachFatalErrorToSpan($span, $message, $err);
                 $span->end();
             }
         }

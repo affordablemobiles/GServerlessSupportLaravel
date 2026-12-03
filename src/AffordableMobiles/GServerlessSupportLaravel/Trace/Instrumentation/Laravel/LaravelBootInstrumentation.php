@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel;
 
+use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\Report;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\ApplicationBuilder;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\SDK\Common\Time\ClockInterface;
@@ -19,6 +21,20 @@ use function OpenTelemetry\Instrumentation\hook;
 class LaravelBootInstrumentation implements InstrumentationInterface
 {
     public const NAME = 'laravel-boot';
+
+    private static ?SpanInterface $bootSpan = null;
+
+    public static function finalizeBootstrapSpan(): void
+    {
+        $span = self::$bootSpan;
+        if (null === $span) {
+            return;
+        }
+
+        self::$bootSpan = null;
+        Report::attachFatalErrorIfPresent($span);
+        $span->end();
+    }
 
     public static function register(CachedInstrumentation $instrumentation): void
     {
@@ -42,25 +58,15 @@ class LaravelBootInstrumentation implements InstrumentationInterface
             ->startSpan()
         ;
 
-        $bootEnded = false;
-
-        register_shutdown_function(static function () use ($span, &$bootEnded): void {
-            if (!$bootEnded) {
-                $bootEnded = true;
-                if ($span->isRecording()) {
-                    $span->setStatus(StatusCode::STATUS_ERROR, 'Application terminated before bootstrap completed');
-                }
-                $span->end();
-            }
-        });
+        self::$bootSpan = $span;
 
         hook(
             ApplicationBuilder::class,
             'create',
-            post: static function (ApplicationBuilder $application, array $params, ?Application $returnValue, ?\Throwable $exception) use ($span, &$bootEnded): void {
+            post: static function (ApplicationBuilder $application, array $params, ?Application $returnValue, ?\Throwable $exception) use ($span): void {
                 if (null !== $exception) {
-                    if (!$bootEnded) {
-                        $bootEnded = true;
+                    if (self::$bootSpan === $span) {
+                        self::$bootSpan = null;
                         $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
                         $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
                         $span->end();
@@ -69,9 +75,9 @@ class LaravelBootInstrumentation implements InstrumentationInterface
                     return;
                 }
 
-                $returnValue?->booted(static function () use ($span, &$bootEnded): void {
-                    if (!$bootEnded) {
-                        $bootEnded = true;
+                $returnValue?->booted(static function () use ($span): void {
+                    if (self::$bootSpan === $span) {
+                        self::$bootSpan = null;
                         $span->end();
                     }
                 });

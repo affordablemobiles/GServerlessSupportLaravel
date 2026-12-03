@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\Report as ErrorBootstrap;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle\GuzzleInstrumentation;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\LaravelBootInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Propagator\CloudTracePropagator;
 use AffordableMobiles\OpenTelemetry\CloudTrace\SpanExporterFactory;
 use App\Trace\InstrumentationLoader;
@@ -48,8 +49,22 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 fastcgi_finish_request();
             }
 
+            LaravelBootInstrumentation::finalizeBootstrapSpan();
             ErrorBootstrap::shutdownHandler();
-            $tracerProvider?->shutdown();
+
+            if (null !== $tracerProvider) {
+                set_error_handler([ErrorBootstrap::class, 'errorHandler']);
+
+                try {
+                    $tracerProvider->shutdown();
+                } catch (Throwable $ex) {
+                    g_serverless_basic_log('exception', 'WARNING', 'OpenTelemetry TracerProvider shutdown failed: '.$ex->getMessage(), [
+                        'exception' => (string) $ex,
+                    ]);
+                } finally {
+                    restore_error_handler();
+                }
+            }
         });
     });
 
@@ -103,7 +118,7 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             foreach ($preregisterList as $pre) {
                 if (in_array($pre, $instrumentationList, true)) {
                     $instrumentationList = array_filter($instrumentationList, static fn ($var) => $var !== $pre);
-                    $pre::register($instrumentation);
+                    $pre::register($instrumentation);\
                 }
             }
 

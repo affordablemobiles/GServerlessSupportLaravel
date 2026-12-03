@@ -1,0 +1,37 @@
+name: Trigger Public Mirror
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  delete:
+  release:
+    types: [published, edited, deleted, prereleased, released]
+
+jobs:
+  ping:
+    if: github.repository_owner == 'affordablemobiles-enterprise'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Mint dispatch token for central mirror orchestrator
+        id: token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.MIRROR_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.MIRROR_DISPATCH_PRIVATE_KEY }}
+          owner: affordablemobiles-enterprise
+          repositories: infrastructure.devops.public-mirror
+
+      - name: Dispatch central mirror workflow
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          ARGS=(-f "source_repo=${GITHUB_REPOSITORY#*/}")
+          if [ "$EVENT_NAME" = "release" ] && [ "$EVENT_ACTION" = "deleted" ] && [ -n "$RELEASE_TAG" ]; then
+            ARGS+=(-f "deleted_release_tag=${RELEASE_TAG}")
+          fi
+          gh workflow run mirror.yml --repo affordablemobiles-enterprise/infrastructure.devops.public-mirror "${ARGS[@]}"

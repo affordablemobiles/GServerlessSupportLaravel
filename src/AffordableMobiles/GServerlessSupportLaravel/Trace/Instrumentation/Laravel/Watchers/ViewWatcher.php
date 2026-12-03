@@ -6,7 +6,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Lara
 
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use AffordableMobiles\GServerlessSupportLaravel\View\Engines\CompilerEngine as PrecompiledEngine;
-use Illuminate\Contracts\Foundation\\Application;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\View\Engines\CompilerEngine;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 

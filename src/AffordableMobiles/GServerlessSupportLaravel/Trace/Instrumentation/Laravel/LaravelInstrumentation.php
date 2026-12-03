@@ -27,7 +27,7 @@ class LaravelInstrumentation implements InstrumentationInterface
 
     public static function registerWatchers(Application $app, Watcher $watcher): void
     {
-        $watcher->register($app);\
+        $watcher->register($app);
     }
 
     public static function register(CachedInstrumentation $instrumentation): void

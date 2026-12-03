@@ -20,12 +20,18 @@ class JsonFormatter extends ParentJsonFormatter
 {
     protected function normalizeRecord(LogRecord $record): array
     {
-        $normalized = parent::normalizeRecord($record);
+        $normalized  = parent::normalizeRecord($record);
+        $spanContext = g_serverless_active_span_context();
 
         // Re-key level for GCP logging
         $normalized['severity']                     = $normalized['level_name'];
         $normalized['time']                         = $record->datetime->format(\DateTimeInterface::RFC3339_EXTENDED);
-        $normalized['logging.googleapis.com/trace'] = g_serverless_trace_id();
+        $normalized['logging.googleapis.com/trace'] = 'projects/'.g_project().'/traces/'.$spanContext->getTraceId();
+
+        if ($spanContext->isValid()) {
+            $normalized['logging.googleapis.com/spanId']        = $spanContext->getSpanId();
+            $normalized['logging.googleapis.com/trace_sampled'] = $spanContext->isSampled();
+        }
 
         // Remove keys that are not used by GCP
         unset($normalized['level'], $normalized['level_name'], $normalized['datetime']);

@@ -83,7 +83,9 @@ class HttpInstrumentation implements InstrumentationInterface
                     }
 
                     if ($span->isRecording()) {
-                        $span->setStatus(StatusCode::STATUS_ERROR, 'Span abandoned due to uncaught exception or fatal error');
+                        if (null === $exception) {
+                            $span->setStatus(StatusCode::STATUS_ERROR, 'Span abandoned due to uncaught exception or fatal error');
+                        }
                         $span->end();
                     }
                 }

@@ -24,6 +24,19 @@ class LaravelBootInstrumentation implements InstrumentationInterface
 
     private static ?SpanInterface $bootSpan = null;
 
+    public static function recordBootstrapException(\Throwable $exception, int $statusCode = 500): void
+    {
+        $span = self::$bootSpan;
+        if (null === $span || !$span->isRecording()) {
+            return;
+        }
+
+        $span->recordException($exception);
+        if ($statusCode >= 500) {
+            $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
+        }
+    }
+
     public static function finalizeBootstrapSpan(): void
     {
         $span = self::$bootSpan;
@@ -33,7 +46,7 @@ class LaravelBootInstrumentation implements InstrumentationInterface
 
         self::$bootSpan = null;
         Report::attachFatalErrorIfPresent($span);
-        $span->end();
+        $span->end();\
     }
 
     public static function register(CachedInstrumentation $instrumentation): void

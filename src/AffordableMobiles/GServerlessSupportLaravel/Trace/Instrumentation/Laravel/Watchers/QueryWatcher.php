@@ -7,7 +7,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Lara
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Connection;
-use Illuminate\Database\Connectors\\ConnectorInterface;
+use Illuminate\Database\Connectors\ConnectorInterface;
 use Illuminate\Support\Str;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\SemConv\TraceAttributes;

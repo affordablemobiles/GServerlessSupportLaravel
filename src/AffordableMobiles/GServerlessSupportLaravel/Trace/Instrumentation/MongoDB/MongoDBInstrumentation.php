@@ -27,7 +27,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
             return;
         }
 
-        self::registerConnectionHooks($instrumentation);\
+        self::registerConnectionHooks($instrumentation);
         self::registerCollectionHooks($instrumentation);
         self::registerDatabaseHooks($instrumentation);
     }
@@ -299,7 +299,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
             post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
                 SimpleSpan::post([], $exception);
             },
-        );\
+        );
 
         hook(
             Collection::class,

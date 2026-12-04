@@ -3,8 +3,11 @@
 declare(strict_types=1);
 
 use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\Report as ErrorBootstrap;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Datastore\Eloquent\EloquentDatastoreInstrumentation;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Datastore\GDS\GDSInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle\GuzzleInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\LaravelBootInstrumentation;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\MongoDB\MongoDBInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Propagator\CloudTracePropagator;
 use AffordableMobiles\OpenTelemetry\CloudTrace\SpanExporterFactory;
 use App\Trace\InstrumentationLoader;
@@ -90,22 +93,11 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
     }
     g_serverless_basic_log('audit', 'INFO', 'Correcting Source IP Address (REMOTE_ADDR) to '.($_SERVER['REMOTE_ADDR'] ?? ''), ['ip_address' => $_SERVER['REMOTE_ADDR'] ?? '']);
 
-    // Initialise Error Reporting without registering an early shutdown callback; the
-    // deferred shutdown handler above invokes ErrorBootstrap::shutdownHandler() right
-    // after Laravel renders any fatal response and before OpenTelemetry flushes spans.
-    ErrorBootstrap::init(null, false);
-
     if (extension_loaded('opentelemetry')) {
         try {
             putenv('OTEL_PHP_DETECTORS=none');
 
             require __DIR__.'/AffordableMobiles/GServerlessSupportLaravel/Trace/Propagator/_register.php';
-
-            Context::getCurrent()->withContextValue(
-                Span::wrap(
-                    g_serverless_trace_context(),
-                ),
-            )->activate();
 
             $instrumentation = new CachedInstrumentation('g-serverless-support-laravel.opentelemetry.low-level');
 
@@ -113,8 +105,15 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             if (!class_exists($loaderInterface)) {
                 $loaderInterface = AffordableMobiles\GServerlessSupportLaravel\Trace\InstrumentationLoader::class;
             }
+
+            // Register C-extension function hooks BEFORE any client libraries (Guzzle,
+            // Datastore, LoggingClient, StorageClient) are instantiated or invoked for
+            // the first time, as zend_observer cannot hook functions after first execution.
             $preregisterList = [
                 GuzzleInstrumentation::class,
+                EloquentDatastoreInstrumentation::class,
+                GDSInstrumentation::class,
+                MongoDBInstrumentation::class,
             ];
             $instrumentationList = $loaderInterface::getInstrumentation();
 
@@ -124,6 +123,12 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                     $pre::register($instrumentation);
                 }
             }
+
+            Context::getCurrent()->withContextValue(
+                Span::wrap(
+                    g_serverless_trace_context(),
+                ),
+            )->activate();
 
             $propagator = CloudTracePropagator::getInstance();
 
@@ -188,8 +193,8 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 ->build()
             ;
 
-            // Install the tracer provider globally BEFORE registering instrumentations so
-            // eager spans (such as LaravelBootInstrumentation's laravel/bootstrap) resolve
+            // Install the tracer provider globally BEFORE registering remaining instrumentations
+            // so eager spans (such as LaravelBootInstrumentation's laravel/bootstrap) resolve
             // the configured provider instead of the default no-op provider.
             Sdk::builder()
                 ->setTracerProvider($tracerProvider)
@@ -210,6 +215,10 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             g_serverless_basic_log('exception', 'WARNING', 'OpenTelemetry Tracing disabled as module isn\'t loaded. Add "extension=opentelemetry.so" to "php.ini".');
         }
     }
+
+    // Initialise Error Reporting after OpenTelemetry C-extension hooks are registered so
+    // LoggingClient does not invoke Guzzle prior to GuzzleInstrumentation::register().
+    ErrorBootstrap::init(null, false);
 
     if (!empty($_SERVER['HTTP_X_APPENGINE_HTTPS'])) {
         // Turn HTTPS on for Laravel

@@ -28,6 +28,8 @@ class GuzzleInstrumentation implements InstrumentationInterface
     /** @psalm-suppress ArgumentTypeCoercion */
     public const NAME = 'guzzle';
 
+    private const MAX_BACKTRACE_FRAMES = 30;
+
     public static function register(CachedInstrumentation $instrumentation): void
     {
         hook(
@@ -58,10 +60,6 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     ->setAttribute(TraceAttributes::URL_PATH, $request->getUri()->getPath())
                 ;
 
-                if (!self::isMetadataServerHost($host)) {
-                    $spanBuilder->setAttribute('stackTrace', serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)));
-                }
-
                 foreach ($propagator->fields() as $field) {
                     $request = $request->withoutHeader($field);
                 }
@@ -74,7 +72,14 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     }
                 }
 
-                $span    = $spanBuilder->startSpan();
+                $span = $spanBuilder->startSpan();
+                if ($span->isRecording() && !self::isMetadataServerHost($host)) {
+                    $span->setAttribute(
+                        'stackTrace',
+                        serialize(\array_slice(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, self::MAX_BACKTRACE_FRAMES), 1)),
+                    );
+                }
+
                 $context = $span->storeInContext($parentContext);
                 $propagator->inject($request, HeadersPropagator::instance(), $context);
 
@@ -104,7 +109,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     $options,
                 ];
             },
-            post: static function (GuzzleClient $client, array $params, PromiseInterface $promise, ?\Throwable $exception): void {
+            post: static function (GuzzleClient $client, array $params, ?PromiseInterface $promise, ?\Throwable $exception): void {
                 $scope = Context::storage()->scope();
                 $scope?->detach();
 
@@ -113,10 +118,18 @@ class GuzzleInstrumentation implements InstrumentationInterface
                 }
 
                 $span = Span::fromContext($scope->context());
-                if ($exception) {
+                if (null !== $exception) {
                     $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
                     $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
                     $span->end();
+
+                    return;
+                }
+
+                if (null === $promise) {
+                    $span->end();
+
+                    return;
                 }
 
                 $promise->then(

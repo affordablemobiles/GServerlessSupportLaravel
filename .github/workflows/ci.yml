@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - php8.3-laravel12.x
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    env:
+      HAS_APP_SECRETS: ${{ secrets.COMPOSER_AUTH_APP_ID != '' && secrets.COMPOSER_AUTH_APP_PRIVATE_KEY != '' }}
+
+    steps:
+      - name: Generate GitHub App Token
+        id: generate-token
+        if: env.HAS_APP_SECRETS == 'true'
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.COMPOSER_AUTH_APP_ID }}
+          private-key: ${{ secrets.COMPOSER_AUTH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer:v2
+
+      - name: Configure Git & Composer Auth
+        if: env.HAS_APP_SECRETS == 'true'
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
+        run: |
+          git config --global credential.https://github.com.helper \
+            '!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f'
+          
+          composer config --global github-protocols https
+          composer config --global github-oauth.github.com "${GITHUB_TOKEN}"
+
+      - name: Get Composer Cache Directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
+
+      - name: Cache Composer Dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.json') }}
+          restore-keys: |
+            ${{ runner.os }}-composer-
+
+      - name: Install Dependencies
+        run: composer install -o --prefer-dist --no-progress
+
+      - name: Run PHP CS Fixer Auto-Formatter
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && env.HAS_APP_SECRETS == 'true'
+        run: make fix
+
+      - name: Commit Formatted Files
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && env.HAS_APP_SECRETS == 'true'
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "style: automatic php-cs-fixer formatting"
+          branch: ${{ github.head_ref }}
+
+      - name: Run PHP CS Fixer Linter
+        run: make lint
+
+      - name: Run PHPUnit Tests
+        run: vendor/bin/phpunit

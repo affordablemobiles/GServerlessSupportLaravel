@@ -9,6 +9,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\GuzzleRetryMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\TlsCertificateMonitorMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Soap\SoapClient;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\OutboundHttpTelemetryListener;
 use AffordableMobiles\GServerlessSupportLaravel\Security\Certificates\CertificateMaterializer;
@@ -41,6 +42,21 @@ class HttpClientServiceProvider extends ServiceProvider
     public function boot(Dispatcher $events): void
     {
         $config = $this->app->make('config');
+
+        // 0. Configure serverless WSDL cache directory once at boot (rather than mutating ini_set on every SoapClient instantiation)
+        try {
+            $wsdlDir = (string) $config->get(
+                'gserverlesssupport.system_cache_path',
+                CertificateMaterializer::DEFAULT_SYSTEM_CACHE_PATH
+            ).'/wsdl';
+
+            if (!is_dir($wsdlDir)) {
+                @mkdir($wsdlDir, 0o700, true);
+            }
+            @ini_set('soap.wsdl_cache_dir', $wsdlDir);
+        } catch (\Throwable) {
+            // Ignore cache directory initialization failure
+        }
 
         // 1. Global default request options (timeouts, verify, CURLOPT_RESOLVE, and Http client marker)
         $retryEnabled = (bool) $config->get('gserverlesssupport.http.retry.enabled', true);
@@ -107,7 +123,7 @@ class HttpClientServiceProvider extends ServiceProvider
                                 || OutboundHttpTelemetryListener::wasCauseReported($e);
                         }
 
-                        if (($e instanceof RequestException || $e instanceof ConnectionException) && OutboundHttpTelemetryListener::wasReported($e)) {
+                        if (($e instanceof RequestException || $e instanceof ConnectionException || $e instanceof \SoapFault) && OutboundHttpTelemetryListener::wasReported($e)) {
                             return true;
                         }
 
@@ -182,7 +198,18 @@ class HttpClientServiceProvider extends ServiceProvider
             return $this->withOptions($options);
         });
 
-        // 8. Register Http::ping() macro for simple egress / healthcheck probes
+        // 8. Register Http::soap() and PendingRequest::soap() macros for native Http-backed SoapClient
+        PendingRequest::macro('soap', function (?string $wsdl = null, #[\SensitiveParameter] array $options = []): SoapClient {
+            // @var PendingRequest $this
+            return new SoapClient($wsdl, $options, $this);
+        });
+
+        Http::macro('soap', function (?string $wsdl = null, #[\SensitiveParameter] array $options = []): SoapClient {
+            // @var \Illuminate\Http\Client\Factory $this
+            return $this->createPendingRequest()->soap($wsdl, $options);
+        });
+
+        // 9. Register Http::ping() macro for simple egress / healthcheck probes
         Http::macro('ping', function (string $url, int $timeout = 2): bool {
             // @var \Illuminate\Http\Client\Factory $this
             try {
@@ -198,7 +225,7 @@ class HttpClientServiceProvider extends ServiceProvider
             }
         });
 
-        // 9. Register Response::xml() macro for XML payload parsing (mirrors Response::json()/object() returning null on empty or invalid XML)
+        // 10. Register Response::xml() macro for XML payload parsing (mirrors Response::json()/object() returning null on empty or invalid XML)
         Response::macro('xml', function (int $options = LIBXML_NOCDATA | LIBXML_NONET): ?\SimpleXMLElement {
             /** @var Response $this */
             $body = $this->body();
@@ -220,7 +247,7 @@ class HttpClientServiceProvider extends ServiceProvider
             }
         });
 
-        // 10. Register Response::sentHeader() macro for inspecting headers sent on the wire
+        // 11. Register Response::sentHeader() macro for inspecting headers sent on the wire
         Response::macro('sentHeader', function (string $name): ?string {
             /** @var Response $this */
             $sentRequest = AuthTokenMiddleware::getSentRequest($this->toPsrResponse());
@@ -241,7 +268,7 @@ class HttpClientServiceProvider extends ServiceProvider
             return '' !== $value ? $value : null;
         });
 
-        // 11. Reset request-scoped runtime auth registry at the end of request lifecycle
+        // 12. Reset request-scoped runtime auth registry at the end of request lifecycle
         if (method_exists($this->app, 'terminating')) {
             $this->app->terminating(static function (): void {
                 OutboundAuth::clearRequestMap();

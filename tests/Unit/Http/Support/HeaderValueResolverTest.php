@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Tests\Unit\Http\Support;
 
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\OutboundAuth;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\ApiKeyAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\OAuth2ClientCredentialsAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\PayloadSignatureAuthenticator;
@@ -178,5 +179,33 @@ final class HeaderValueResolverTest extends TestCase
         );
         $sigReq = $sigAuth->authenticate(new Request('POST', 'https://api.example.com/d', [], '{"a":1}'));
         self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $sigReq->getHeaderLine('X-Req-Time'));
+    }
+
+    public function testSoapClientGetLastRequestHeaderWorksUnderHttpFake(): void
+    {
+        Http::fake([
+            'http://ws.example.com/soap' => Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ok>1</ok></soap:Body></soap:Envelope>',
+                200,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+
+        $soap = Http::withOutboundAuth(OutboundAuth::apiKey(
+            key: 'soap-key',
+            name: 'X-Soap-Key',
+            extraHeaders: ['X-Transaction-Id' => '{uuid}'],
+        ))->soap(null, [
+            'location'     => 'http://ws.example.com/soap',
+            'uri'          => 'urn:test',
+            'soap_version' => SOAP_1_1,
+        ]);
+
+        $soap->__doRequest('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ping/></soap:Body></soap:Envelope>', 'http://ws.example.com/soap', 'urn:test#Ping', SOAP_1_1, 0);
+
+        $txId = $soap->getLastRequestHeader('X-Transaction-Id');
+        self::assertNotNull($txId);
+        self::assertMatchesRegularExpression('/^[0-9a-f-]{36}$/i', $txId);
+        self::assertSame('soap-key', $soap->getLastRequestHeader('x-soap-key'));
     }
 }

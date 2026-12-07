@@ -103,6 +103,14 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     ->setAttribute(TraceAttributes::URL_PATH, UrlRedactor::redactPath($request->getUri()->getPath()))
                 ;
 
+                if ('soap' === strtolower($request->getHeaderLine('X-Rpc-System'))) {
+                    $spanBuilder->setAttribute('rpc.system', 'soap');
+                    $soapAction = $request->getHeaderLine('X-Soap-Action');
+                    if ('' !== $soapAction) {
+                        $spanBuilder->setAttribute('rpc.method', UrlRedactor::redactInText($soapAction));
+                    }
+                }
+
                 foreach ($propagator->fields() as $field) {
                     $request = $request->withoutHeader($field);
                 }
@@ -304,6 +312,17 @@ class GuzzleInstrumentation implements InstrumentationInterface
         }
 
         $spanName = \sprintf('%s %s', $method, $target);
+
+        if ('soap' === strtolower($request->getHeaderLine('X-Rpc-System'))) {
+            $action = trim($request->getHeaderLine('X-Soap-Action'), '" ');
+            if ('' !== $action) {
+                $sanitizedAction = UrlRedactor::redactInText($action);
+                $unprefixed      = str_contains($sanitizedAction, '#')
+                    ? substr($sanitizedAction, (int) strrpos($sanitizedAction, '#') + 1)
+                    : $sanitizedAction;
+                $spanName = \sprintf('%s [%s]', $spanName, '' !== $unprefixed ? $unprefixed : $sanitizedAction);
+            }
+        }
 
         if (\strlen($spanName) > self::MAX_SPAN_NAME_BYTES) {
             $spanName = mb_strcut($spanName, 0, self::MAX_SPAN_NAME_BYTES - 3, 'UTF-8').'...';

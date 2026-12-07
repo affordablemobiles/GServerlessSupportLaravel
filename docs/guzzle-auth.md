@@ -25,6 +25,7 @@ It supports Google IAP/OIDC, Google OAuth2, OAuth 2.0 (RFC 6749 / RFC 7523), OAu
   - [10. X-WSSE UsernameToken (PasswordDigest)](#10-x-wsse-usernametoken-passworddigest)
   - [11. Request Payload & Body Signature (HMAC / RSA)](#11-request-payload--body-signature-hmac--rsa)
   - [12. Client Certificates (mTLS) & Composable Auth](#12-client-certificates-mtls--composable-auth)
+  - [13. OASIS WS-Trust 1.3 / 1.4 STS (SOAP SAML Token Exchange)](#13-oasis-ws-trust-13--14-sts-soap-saml-token-exchange)
 - [Dynamic Per-Request Headers & Sent Header Inspection](#dynamic-per-request-headers--sent-header-inspection)
 - [Keyless JWT Signing Architecture](#keyless-jwt-signing-architecture)
   - [Tier 1 (Recommended): Google IAM signBlob + Public JWKS](#tier-1-recommended-google-iam-signblob--public-jwks)
@@ -380,6 +381,42 @@ For APIs that require **both** transport-level mTLS and application-layer auth (
 
 ---
 
+### 13. OASIS WS-Trust 1.3 / 1.4 STS (SOAP SAML Token Exchange)
+
+`AffordableMobiles\GServerlessSupportLaravel\Http\Soap\WsTrustAuthenticator` (`OutboundAuth::wsTrust()` / `'driver' => 'ws_trust'`) automates OASIS WS-Trust `Issue` (`RequestSecurityToken`) exchanges against a Security Token Service (STS), caches the resulting `<wsse:Security>` SAML assertion in `TokenCache`, and automatically injects it into the `<soap:Header>` of outgoing SOAP requests.
+
+```php
+'rig.partner.example.com' => [
+    'driver'     => 'ws_trust',
+    'sts_url'    => 'https://sts.partner.example.com/SecurityTokenService',
+    'sts_wsdl'   => resource_path('wsdl/ws-trust-1.4-concrete.wsdl'), // Optional; omit for WSDL-less SOAP 1.1 RST POST
+    'token_type' => 'http://xmlns.partner.example.com/token/type/organisation',
+    'claims'     => [
+        'PBID'         => 'PARTNER_PBID',
+        'BID'          => 'PARTNER_BID',
+        'DivisionName' => env('PARTNER_DIVISION'), // Empty/null claims are skipped automatically
+    ],
+    'cert'          => env('PARTNER_MTLS_CERT_PEM'), // Applied to both STS exchange and target SOAP call
+    'cert_password' => env('PARTNER_MTLS_PASS'),
+],
+```
+
+Or fluently per request:
+
+```php
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\OutboundAuth;
+
+$soap = Http::withOutboundAuth(OutboundAuth::wsTrust(
+    stsUrl: $stsEndpoint,
+    tokenType: 'http://xmlns.partner.example.com/token/type/organisation',
+    claims: ['PBID' => 'PARTNER_PBID', 'BID' => 'PARTNER_BID'],
+    stsWsdl: $stsWsdlPath,
+    cert: $certPem,
+))->soap($targetWsdlPath, ['location' => $targetEndpoint]);
+```
+
+---
+
 ## Dynamic Per-Request Headers & Sent Header Inspection
 
 When external providers require fresh per-request correlation IDs or timestamps on both token requests and resource calls, `AffordableMobiles\GServerlessSupportLaravel\Http\Support\HeaderValueResolver` supports `config:cache`-safe placeholders as well as `Closure`s:
@@ -395,7 +432,7 @@ When external providers require fresh per-request correlation IDs or timestamps 
 ### Caller Header Preservation & Reading Sent Headers
 
 1. **Caller Overrides Respected**: If calling code explicitly sets a header on a request (e.g. `Http::withHeaders(['x-client-transaction-id' => $myUuid])`), authenticators will **never** overwrite it.
-2. **Inspecting Auto-Generated Headers**: Use `$response->sentHeader('x-client-transaction-id')` on Laravel `Response` objects (works seamlessly in both production and `Http::fake()` tests):
+2. **Inspecting Auto-Generated Headers**: Use `$response->sentHeader('x-client-transaction-id')` on Laravel `Response` objects, or `$soapClient->getLastRequestHeader('x-client-transaction-id')` on `SoapClient` instances (works seamlessly in both production and `Http::fake()` tests):
 
 ```php
 $response = Http::post('https://api.partner.example.com/v1/orders', $payload);

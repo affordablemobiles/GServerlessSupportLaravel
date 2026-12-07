@@ -9,7 +9,8 @@ It bundles core outbound HTTP operational concerns into a single opt-in service 
 3. **Pluggable Outbound Authentication**: Automatically injects Google IAP/OIDC, Google OAuth2, OAuth 2.0, OAuth 1.0a TBA, WSSE, Payload Signatures, mTLS, or API keys based on your declarative `http.auth.hosts` map via `AuthTokenMiddleware`.
 4. **Passive TLS Certificate Expiry Monitoring**: Passively inspects remote server certificate chains during normal HTTPS handshakes (via libcurl `CURLOPT_CERTINFO`) with zero active probing, instance-scoped throttling, and lifetime-aware thresholds via `TlsCertificateMonitorMiddleware`.
 5. **Automated SRE Error Telemetry & Deduplication**: Intercepts outbound HTTP transport drops and upstream provider errors (5xx server outages and critical 4xx authorization/quota failures), reporting them directly to **Google Cloud Error Reporting** with zero-cardinality signatures while automatically registering exception deduplication on Laravel's exception handler.
-6. **Convenience Macros**: Adds `Http::exponentialRetry()`, `Http::withOutboundAuth()`, `Http::withClientCert()`, `Http::ping()`, `Response::xml()`, and `Response::sentHeader()`.
+6. **Native `Http`-Backed `SoapClient` & WS-Trust STS**: Routes SOAP 1.1 and 1.2 calls through Laravel's HTTP Client pipeline with fluent SOAP header builders, WS-Trust SAML token exchange (`WsTrustAuthenticator`), and `Http::fake()` support.
+7. **Convenience Macros**: Adds `Http::exponentialRetry()`, `Http::withOutboundAuth()`, `Http::withClientCert()`, `Http::soap()`, `Http::ping()`, `Response::xml()`, and `Response::sentHeader()`.
 
 ---
 
@@ -26,6 +27,13 @@ It bundles core outbound HTTP operational concerns into a single opt-in service 
   - [Structured Log Payload & Alerting](#structured-log-payload--alerting)
 - [Outbound Authentication & The 4-Tier Configuration Architecture](#outbound-authentication--the-4-tier-configuration-architecture)
 - [Full Configuration Reference](#full-configuration-reference)
+- [SOAP Client Support](#soap-client-support)
+  - [Basic Usage](#basic-usage)
+  - [Fluent SOAP Headers & WSSE UsernameToken](#fluent-soap-headers--wsse-usernametoken)
+  - [WS-Trust STS SAML Authentication](#ws-trust-sts-saml-authentication)
+  - [With Mutual TLS (mTLS)](#with-mutual-tls-mtls)
+  - [Inspecting Sent HTTP Headers](#inspecting-sent-http-headers)
+  - [Transport Exceptions vs SOAP Faults](#transport-exceptions-vs-soap-faults)
 - [Egress Proxying Best Practices (`https_proxy` & `no_proxy`)](#egress-proxying-best-practices-https_proxy--no_proxy)
 - [Development Overrides: DNS Resolution & TLS Verification](#development-overrides-dns-resolution--tls-verification)
 - [Testing with `Http::fake()`](#testing-with-httpfake)
@@ -209,6 +217,103 @@ In `config/gserverlesssupport.php`:
         'hosts'   => [],
     ],
 ],
+```
+
+---
+
+## SOAP Client Support
+
+The package provides a native, `Http`-backed SOAP client (`AffordableMobiles\GServerlessSupportLaravel\Http\Soap\SoapClient`) extending PHP's core `\SoapClient`.
+
+### Basic Usage
+
+```php
+use Illuminate\Support\Facades\Http;
+
+$client = Http::soap('https://ws.example.com/service.wsdl', [
+    'soap_version' => SOAP_1_1,
+    'compression'  => SOAP_COMPRESSION_ACCEPT | SOAP_COMPRESSION_GZIP,
+]);
+
+$response = $client->GetAddressDetails(['postcode' => 'DE1 1AA']);
+```
+
+### Fluent SOAP Headers & WSSE UsernameToken
+
+Use `withSoapHeader()`, `withSoapHeaders()`, or `withWsseUsernameToken()` to attach SOAP envelope headers fluently. Associative array values in `withSoapHeader()` are automatically resolved via `HeaderValueResolver` (supporting `'{uuid}'`, `'{iso8601}'`, and `Closure`s) and wrapped in `\SoapVar(..., XSD_ANYTYPE)`:
+
+```php
+$client = Http::soap($wsdlPath)
+    ->withSoapHeader('http://xmlns.partner.com/header', 'Header', [
+        'source'          => 'ONLINE',
+        'transactionId'   => '{uuid}',
+        'sourceTimestamp' => '{iso8601}',
+    ])
+    ->withWsseUsernameToken(
+        username: config('services.partner.username'),
+        password: config('services.partner.password'),
+        digest: true,
+    );
+```
+
+### WS-Trust STS SAML Authentication
+
+When a SOAP provider uses an OASIS WS-Trust Security Token Service (STS) to issue `<wsse:Security>` SAML assertions (`AffordableMobiles\GServerlessSupportLaravel\Http\Soap\WsTrustAuthenticator`):
+
+```php
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\OutboundAuth;
+
+$client = Http::withOutboundAuth(OutboundAuth::wsTrust(
+        stsUrl: 'https://sts.partner.com/SecurityTokenService',
+        tokenType: 'http://xmlns.partner.com/token/type/organisation',
+        claims: ['PBID' => 'PARTNER', 'BID' => 'PARTNER'],
+        stsWsdl: resource_path('wsdl/ws-trust-1.4-concrete.wsdl'),
+        cert: config('services.partner.cert_pem'),
+    ))
+    ->soap($serviceWsdl)
+    ->withSoapHeader('http://xmlns.partner.com/header', 'Header', [
+        'source'        => 'ONLINE',
+        'transactionId' => '{uuid}',
+    ]);
+
+$result = $client->GetRetentionEligibility($body);
+```
+
+### With Mutual TLS (mTLS)
+
+```php
+$client = Http::withClientCert(
+        cert: config('services.partner.cert_pem'),
+        key: config('services.partner.key_pem'),
+        certPassword: config('services.partner.cert_pass'),
+        inMemory: true, // Uses CURLOPT_SSLCERT_BLOB (no disk I/O)
+    )
+    ->timeout(30)
+    ->soap($wsdlUrl, ['soap_version' => SOAP_1_2]);
+```
+
+### Inspecting Sent HTTP Headers
+
+To read back an HTTP header (such as an auto-generated `{uuid}` correlation header) that was sent on the last SOAP request:
+
+```php
+$correlationId = $client->getLastRequestHeader('X-Client-Transaction-ID');
+```
+
+### Transport Exceptions vs SOAP Faults
+
+```php
+use AffordableMobiles\GServerlessSupportLaravel\Http\Soap\Exceptions\SoapTransportException;
+
+try {
+    $response = $client->PerformOperation($request);
+} catch (SoapTransportException $e) {
+    // Upstream network failure, DNS error, or non-SOAP HTTP 502/503/504 gateway crash
+    Log::error('SOAP transport failed: ' . $e->getMessage());
+} catch (\SoapFault $e) {
+    // Application-level SOAP Fault returned by remote endpoint
+    Log::warning('SOAP fault returned: ' . $e->getMessage());
+}
 ```
 
 ---

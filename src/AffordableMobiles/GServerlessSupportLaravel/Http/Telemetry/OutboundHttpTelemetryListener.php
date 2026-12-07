@@ -200,6 +200,12 @@ class OutboundHttpTelemetryListener
 
         // 5xx Server Errors
         if ($response->serverError()) {
+            if ($this->isSoapClientFault($response)) {
+                self::markReported($response->toPsrResponse());
+
+                return false;
+            }
+
             return (bool) ($hostConfig['report_5xx'] ?? $this->config->get('gserverlesssupport.http.telemetry.report_5xx', true));
         }
 
@@ -233,5 +239,63 @@ class OutboundHttpTelemetryListener
         $matched = UriMatcher::matchHostAndPath($hosts, $host, $path);
 
         return \is_array($matched) ? $matched : [];
+    }
+
+    /**
+     * Check if an HTTP 500 response contains a client/sender-side SOAP Fault XML.
+     */
+    protected function isSoapClientFault(Response $response): bool
+    {
+        $body = trim($response->body());
+        if ('' === $body || 1 !== preg_match('/<([a-zA-Z0-9_-]+:)?Fault[\s>]/i', $body)) {
+            return false;
+        }
+
+        $doc                   = new \DOMDocument();
+        $prevUseInternalErrors = libxml_use_internal_errors(true);
+        $loaded                = $doc->loadXML($body);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevUseInternalErrors);
+
+        if (!$loaded) {
+            return false;
+        }
+
+        $stripPrefix = static fn (string $qname): string => str_contains($qname, ':')
+            ? substr($qname, (int) strpos($qname, ':') + 1)
+            : $qname;
+
+        foreach ($doc->getElementsByTagName('*') as $element) {
+            if (0 !== strcasecmp($stripPrefix($element->nodeName), 'Fault')) {
+                continue;
+            }
+
+            foreach ($element->getElementsByTagName('*') as $child) {
+                $childName  = $stripPrefix($child->nodeName);
+                $parentName = $child->parentNode instanceof \DOMElement
+                    ? $stripPrefix($child->parentNode->nodeName)
+                    : '';
+
+                $isFaultCode = 0 === strcasecmp($childName, 'faultcode');
+                $isCodeValue = 0 === strcasecmp($childName, 'Value')
+                    && (0 === strcasecmp($parentName, 'Code') || 0 === strcasecmp($parentName, 'Subcode'));
+
+                if (!$isFaultCode && !$isCodeValue) {
+                    continue;
+                }
+
+                $rawCode = trim((string) $child->textContent);
+                if ('' === $rawCode) {
+                    continue;
+                }
+
+                $unprefixed = $stripPrefix($rawCode);
+                if (1 === preg_match('/^(Client|Sender|FailedAuthentication|ExpiredSecurityToken|InvalidSecurityToken|Validation|Invalid)(\b|\.)/i', $unprefixed)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

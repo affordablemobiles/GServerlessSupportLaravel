@@ -20,6 +20,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\OAuth2Passw
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\OAuth2RefreshTokenAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\PayloadSignatureAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\WsseAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Soap\WsTrustAuthenticator;
 
 class OutboundAuth
 {
@@ -339,6 +340,48 @@ class OutboundAuth
         );
     }
 
+    public static function wsTrust(
+        string $stsUrl,
+        string $tokenType,
+        array $claims = [],
+        ?string $stsWsdl = null,
+        string $stsOperation = 'Issue',
+        string $requestType = WsTrustAuthenticator::DEFAULT_REQUEST_TYPE,
+        string $soapAction = WsTrustAuthenticator::DEFAULT_SOAP_ACTION,
+        string $trustNamespace = WsTrustAuthenticator::DEFAULT_TRUST_NS,
+        string $wsseNamespace = WsTrustAuthenticator::DEFAULT_WSSE_NS,
+        #[\SensitiveParameter]
+        array|string|null $cert = null,
+        #[\SensitiveParameter]
+        array|string|null $key = null,
+        #[\SensitiveParameter]
+        ?string $certPassword = null,
+        bool $inMemoryCert = true,
+        #[\SensitiveParameter]
+        array $stsClientOptions = [],
+        int $fallbackTtl = WsTrustAuthenticator::DEFAULT_FALLBACK_TTL,
+        int $bufferSeconds = WsTrustAuthenticator::DEFAULT_BUFFER_SECONDS,
+    ): WsTrustAuthenticator {
+        return new WsTrustAuthenticator(
+            stsUrl: $stsUrl,
+            tokenType: $tokenType,
+            claims: $claims,
+            stsWsdl: $stsWsdl,
+            stsOperation: $stsOperation,
+            requestType: $requestType,
+            soapAction: $soapAction,
+            trustNamespace: $trustNamespace,
+            wsseNamespace: $wsseNamespace,
+            cert: $cert,
+            key: $key,
+            certPassword: $certPassword,
+            inMemoryCert: $inMemoryCert,
+            stsClientOptions: $stsClientOptions,
+            fallbackTtl: $fallbackTtl,
+            bufferSeconds: $bufferSeconds,
+        );
+    }
+
     public static function payloadSignature(
         #[\SensitiveParameter]
         mixed $key,
@@ -506,6 +549,24 @@ class OutboundAuth
                 binaryDigest: (bool) ($config['binary_digest'] ?? true),
                 nonceLength: (int) ($config['nonce_length'] ?? 16),
                 hexNonce: (bool) ($config['hex_nonce'] ?? false),
+            ),
+            'ws_trust', 'wstrust', 'sts' => self::wsTrust(
+                stsUrl: (string) ($config['sts_url'] ?? $config['location'] ?? $config['url'] ?? ''),
+                tokenType: (string) ($config['token_type'] ?? ''),
+                claims: (array) ($config['claims'] ?? []),
+                stsWsdl: isset($config['sts_wsdl']) ? (string) $config['sts_wsdl'] : (isset($config['wsdl']) ? (string) $config['wsdl'] : null),
+                stsOperation: (string) ($config['sts_operation'] ?? $config['operation'] ?? 'Issue'),
+                requestType: (string) ($config['request_type'] ?? WsTrustAuthenticator::DEFAULT_REQUEST_TYPE),
+                soapAction: (string) ($config['soap_action'] ?? WsTrustAuthenticator::DEFAULT_SOAP_ACTION),
+                trustNamespace: (string) ($config['trust_namespace'] ?? WsTrustAuthenticator::DEFAULT_TRUST_NS),
+                wsseNamespace: (string) ($config['wsse_namespace'] ?? WsTrustAuthenticator::DEFAULT_WSSE_NS),
+                cert: $config['cert']                  ?? $config['certificate'] ?? null,
+                key: $config['key']                    ?? $config['ssl_key'] ?? $config['private_key'] ?? null,
+                certPassword: $config['cert_password'] ?? $config['passphrase'] ?? null,
+                inMemoryCert: (bool) ($config['in_memory'] ?? $config['in_memory_cert'] ?? true),
+                stsClientOptions: (array) ($config['sts_client_options'] ?? $config['token_client_options'] ?? []),
+                fallbackTtl: (int) ($config['fallback_ttl'] ?? WsTrustAuthenticator::DEFAULT_FALLBACK_TTL),
+                bufferSeconds: (int) ($config['buffer_seconds'] ?? WsTrustAuthenticator::DEFAULT_BUFFER_SECONDS),
             ),
             'payload_signature', 'signature', 'hmac_signature' => self::payloadSignature(
                 key: $config['key'] ?? $config['secret'] ?? '',

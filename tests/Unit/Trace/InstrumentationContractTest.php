@@ -254,7 +254,13 @@ final class InstrumentationContractTest extends TestCase
             $resolveSpanName->invoke(null, $metadataReq)
         );
 
-        // 4. Caps span names <= 125 bytes
+        // 4. Appends unprefixed SOAP action when X-Rpc-System=soap and caps span names <= 125 bytes
+        $soapReq = new Request('POST', 'https://rig.partner.example.com/GetRetentionEligibility', [
+            'X-Rpc-System'  => 'soap',
+            'X-Soap-Action' => '"http://xmlns.partner.example.com/Retention#GetEligibility"',
+        ]);
+        self::assertSame('POST rig.partner.example.com/GetRetentionEligibility [GetEligibility]', $resolveSpanName->invoke(null, $soapReq));
+
         $longPathReq  = new Request('GET', 'https://api.example.com/'.str_repeat('segment-alpha/', 15));
         $longSpanName = $resolveSpanName->invoke(null, $longPathReq);
         self::assertLessThanOrEqual(125, \strlen($longSpanName));

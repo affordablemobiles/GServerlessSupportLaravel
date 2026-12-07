@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies;
 
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Contracts\RequestAuthenticatorInterface;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Soap\WsTrustAuthenticator;
 use Psr\Http\Message\RequestInterface;
 
 class ChainAuthenticator implements RequestAuthenticatorInterface
@@ -36,7 +37,8 @@ class ChainAuthenticator implements RequestAuthenticatorInterface
 
         foreach ($this->authenticators as $authenticator) {
             if (
-                $authenticator instanceof GoogleOidcAuthenticator
+                $authenticator instanceof WsTrustAuthenticator
+                || $authenticator instanceof GoogleOidcAuthenticator
                 || $authenticator instanceof self
             ) {
                 if ($authenticator->invalidateToken($request)) {
@@ -60,13 +62,14 @@ class ChainAuthenticator implements RequestAuthenticatorInterface
     }
 
     /**
-     * Check if any child authenticator is an OAuth2 or OIDC authenticator supporting token invalidation.
+     * Check if any child authenticator is an OAuth2, OIDC, or WS-Trust authenticator supporting token invalidation.
      */
     public function hasOAuth2Authenticator(): bool
     {
         foreach ($this->authenticators as $authenticator) {
             if (
                 $authenticator instanceof AbstractOAuth2Authenticator
+                || $authenticator instanceof WsTrustAuthenticator
                 || $authenticator instanceof GoogleOidcAuthenticator
                 || $authenticator instanceof GoogleOAuth2Authenticator
             ) {
@@ -74,6 +77,24 @@ class ChainAuthenticator implements RequestAuthenticatorInterface
             }
 
             if ($authenticator instanceof self && $authenticator->hasOAuth2Authenticator()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Check if any child authenticator is a WsTrustAuthenticator.
+     */
+    public function hasWsTrustAuthenticator(): bool
+    {
+        foreach ($this->authenticators as $authenticator) {
+            if ($authenticator instanceof WsTrustAuthenticator) {
+                return true;
+            }
+
+            if ($authenticator instanceof self && $authenticator->hasWsTrustAuthenticator()) {
                 return true;
             }
         }

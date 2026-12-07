@@ -13,6 +13,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\AbstractOAu
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\ChainAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\GoogleOAuth2Authenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\GoogleOidcAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Soap\WsTrustAuthenticator;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Support\UriMatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\OutboundHttpTelemetryListener;
 use AffordableMobiles\GServerlessSupportLaravel\Security\Certificates\CertificateMaterializer;
@@ -165,9 +166,10 @@ class AuthTokenMiddleware
                 $this->clearAuthOriginScope($scopeToken);
             }
 
-            // Handle automatic single re-auth retry on 401 Unauthorized for cached OAuth2 / OIDC tokens
+            // Handle automatic single re-auth retry on 401 Unauthorized (or WS-Trust SOAP auth fault) for cached OAuth2 / OIDC / WS-Trust tokens
             $canRetry = empty($options['_auth_retried']) && (
                 $authenticator instanceof AbstractOAuth2Authenticator
+                || $authenticator instanceof WsTrustAuthenticator
                 || $authenticator instanceof GoogleOidcAuthenticator
                 || $authenticator instanceof GoogleOAuth2Authenticator
                 || ($authenticator instanceof ChainAuthenticator && $authenticator->hasOAuth2Authenticator())
@@ -720,7 +722,32 @@ class AuthTokenMiddleware
 
     protected function shouldRetryAuthResponse(ResponseInterface $response, RequestAuthenticatorInterface $authenticator): bool
     {
-        return 401 === $response->getStatusCode();
+        $status = $response->getStatusCode();
+
+        if (401 === $status) {
+            return true;
+        }
+
+        $isWsTrust = $authenticator instanceof WsTrustAuthenticator
+            || ($authenticator instanceof ChainAuthenticator && $authenticator->hasWsTrustAuthenticator());
+
+        if (500 === $status && $isWsTrust) {
+            $bodyStream = $response->getBody();
+            $body       = (string) $bodyStream;
+            if ($bodyStream->isSeekable()) {
+                try {
+                    $bodyStream->rewind();
+                } catch (\Throwable) {
+                    // Ignore stream rewind errors
+                }
+            }
+
+            if (str_contains($body, 'FailedAuthentication') || str_contains($body, 'ExpiredSecurityToken') || str_contains($body, 'InvalidSecurityToken')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -871,11 +898,12 @@ class AuthTokenMiddleware
         RequestInterface $request,
         #[\SensitiveParameter]
         array $options,
-        AbstractOAuth2Authenticator|ChainAuthenticator|GoogleOAuth2Authenticator|GoogleOidcAuthenticator $authenticator,
+        AbstractOAuth2Authenticator|ChainAuthenticator|GoogleOAuth2Authenticator|GoogleOidcAuthenticator|WsTrustAuthenticator $authenticator,
         ?object $scopeToken = null,
     ): PromiseInterface {
         if (
-            $authenticator instanceof GoogleOidcAuthenticator
+            $authenticator instanceof WsTrustAuthenticator
+            || $authenticator instanceof GoogleOidcAuthenticator
             || $authenticator instanceof ChainAuthenticator
         ) {
             $authenticator->invalidateToken($request);

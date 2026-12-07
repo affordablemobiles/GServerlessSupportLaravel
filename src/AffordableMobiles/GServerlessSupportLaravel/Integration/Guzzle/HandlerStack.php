@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle;
 
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\GuzzleRetryMiddleware;
 use GuzzleHttp\HandlerStack as BaseHandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Utils;

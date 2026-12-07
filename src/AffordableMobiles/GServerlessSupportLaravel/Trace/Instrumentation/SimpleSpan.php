@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation;
 
+use AffordableMobiles\GServerlessSupportLaravel\Security\Redaction\ExceptionRedactor;
+use AffordableMobiles\GServerlessSupportLaravel\Security\Redaction\UrlRedactor;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanInterface;
@@ -61,9 +63,14 @@ class SimpleSpan
             $span->setAttribute($k, $v);
         }
 
-        if (null !== $exception && $span->isRecording()) {
-            $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
-            $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
+        if (null !== $exception) {
+            ExceptionRedactor::redactChain($exception, false);
+
+            if ($span->isRecording()) {
+                $sanitizedMsg = UrlRedactor::redactInText($exception->getMessage());
+                $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
+                $span->setStatus(StatusCode::STATUS_ERROR, $sanitizedMsg);
+            }
         }
 
         $span->end();

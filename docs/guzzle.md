@@ -1,5 +1,8 @@
 # Guzzle Integration
 
+> **Using Laravel's HTTP Client (`Http::...`)?**
+> See [docs/http-client.md](http-client.md) for the bundled `HttpClientServiceProvider`, which automatically registers retry middleware and Error Reporting telemetry globally for Laravel's HTTP Client.
+
 This package provides the following Guzzle middleware:
 
 * [GuzzleRetryMiddleware](guzzle.md#guzzleretrymiddleware)
@@ -12,7 +15,7 @@ To provide simple configuration, you can use our custom handler stack, that will
 ```php
 use GuzzleHttp\Client;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\HandlerStack;
-use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\GuzzleRetryMiddleware;
 
 $stack  = HandlerStack::create();
 $client = new Client([
@@ -32,24 +35,34 @@ To enable this:
 
 ## GuzzleRetryMiddleware
 
-[GuzzleRetryMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Integration/Guzzle/GuzzleRetryMiddleware.php) will automatically retry requests (using Google's [Exponential Backoff algorithm](https://github.com/googleapis/google-cloud-php/blob/main/Core/src/ExponentialBackoff.php#L154)) that fail due to network layer failures, i.e. TCP handshake timeout, which is more commonly seen in serverless deployments than on traditional virtual machine infrastructure.
+[GuzzleRetryMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Http/Middleware/GuzzleRetryMiddleware.php) will automatically retry requests (using 0-indexed Google [Exponential Backoff](https://github.com/googleapis/google-cloud-php/blob/main/Core/src/ExponentialBackoff.php#L154) by default, or configurable fixed/callback millisecond delays via `retry_delay_ms`) that fail due to network-layer connection establishment failures (supports integer, fractional, and sub-second `connect_timeout` values such as `1.5` or `0.5`).
+
+> A `@deprecated` backwards-compatibility subclass remains at `AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware` until Laravel 14.
 
 ### Example Usage
 
 ```php
 use GuzzleHttp\Client;
 use GuzzleHttp\HandlerStack;
-use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\GuzzleRetryMiddleware;
 
 $stack = HandlerStack::create();
 $stack->push(GuzzleRetryMiddleware::factory(), 'retry');
 
 $client = new Client([
-    'handler' => $stack,
+    'handler'            => $stack,
     'max_retry_attempts' => 2, // default 4 if unspecified
 ]);
 
 $res = $client->get('https://example-api.appspot.com/tasks/list');
+
+// Fast fail-over profile for latency-sensitive interactive requests (e.g. 1.5s connect_timeout + single 150ms retry):
+$res = $client->post('https://api.example.com/lookup', [
+    'connect_timeout'    => 1.5,
+    'timeout'            => 2.0,
+    'max_retry_attempts' => 1,
+    'retry_delay_ms'     => 150, // fixed ms (or callable(int $count, ?ResponseInterface $res): float|int)
+]);
 
 // or to disable retries for a specific request...
 $res = $client->get('https://example-api.appspot.com/tasks/list', [

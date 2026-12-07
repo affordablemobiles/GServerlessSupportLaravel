@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel;
 
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle\GuzzleInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\AuthenticationWatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\Watchers\CacheWatcher;
@@ -39,7 +40,12 @@ class LaravelInstrumentation implements InstrumentationInterface
                 self::registerWatchers($application, new ViewWatcher($instrumentation));
                 self::registerWatchers($application, new SessionWatcher($instrumentation));
                 self::registerWatchers($application, new CacheWatcher());
-                self::registerWatchers($application, new ClientRequestWatcher($instrumentation));
+                // Omit ClientRequestWatcher when GuzzleInstrumentation is registered (it already hooks
+                // GuzzleHttp\ClientInterface::transfer(), avoiding duplicate KIND_CLIENT spans), while
+                // keeping it as a fallback for custom InstrumentationLoader configs that omit Guzzle.
+                if (!GuzzleInstrumentation::isRegistered()) {
+                    self::registerWatchers($application, new ClientRequestWatcher($instrumentation));
+                }
                 self::registerWatchers($application, new QueryWatcher($instrumentation));
                 self::registerWatchers($application, new RequestWatcher($instrumentation));
                 self::registerWatchers($application, new AuthenticationWatcher($instrumentation));

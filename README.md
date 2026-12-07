@@ -34,11 +34,11 @@ Based on original work for App Engine ([GaeSupportL5](https://github.com/shpasse
     * **Cloud Trace** (via [opentelemetry](https://github.com/open-telemetry/opentelemetry-php)) (see [docs/trace.md](docs/trace.md))
         * Distributed trace propagation via [Guzzle](src/AffordableMobiles/GServerlessSupportLaravel/Trace/Instrumentation/Guzzle/GuzzleInstrumentation.php#L70).
         * Integration with [laravel-debugbar](https://github.com/barryvdh/laravel-debugbar) (optional, see [docs/debugbar.md](docs/debugbar.md)).
-* **Identity Aware Proxy (IAP)** integration
+* **Identity Aware Proxy (IAP) & Outbound Authentication**
     * **Inbound authentication** via Laravel's Guards (optional, see [docs/iap-auth-verify.md](docs/iap-auth-verify.md)).
-    * **Outbound authentication** via Guzzle middleware (optional, see [docs/guzzle.md](docs/guzzle.md#authtokenmiddleware)).
+    * **Outbound authentication** via Guzzle middleware (optional, see [docs/guzzle.md](docs/guzzle.md#authtokenmiddleware) and [docs/guzzle-auth.md](docs/guzzle-auth.md)).
 * **Laravel HTTP Client integration**
-    * Unified connection retries and automated Error Reporting telemetry via `HttpClientServiceProvider` (optional, see [docs/http-client.md](docs/http-client.md)).
+    * Unified connection retries, outbound authentication, passive TLS certificate monitoring, and automated Error Reporting telemetry via `HttpClientServiceProvider` (optional, see [docs/http-client.md](docs/http-client.md)).
 * **Cloud SQL** integration
     * **IAM Authentication** (optional, see [docs/cloud-sql.md](docs/cloud-sql.md#iam-authentication)).
     * Automatic failover between read replicas (optional, see [docs/cloud-sql.md](docs/cloud-sql.md#multiple-read-replicas)).
@@ -53,7 +53,7 @@ Based on original work for App Engine ([GaeSupportL5](https://github.com/shpasse
     * Blade View Pre-Compiler (optional, see [docs/blade-pre-compile.md](docs/blade-pre-compile.md))
     * Automatic retries for outbound connections on network layer failure with Guzzle (optional, see [docs/guzzle.md](docs/guzzle.md#guzzleretrymiddleware))
 * [Domain Wide Delegation (DWD)](src/AffordableMobiles/GServerlessSupportLaravel/Integration/Google/Credentials/GCEDWDCredentials.php#L12) support via [IAM Credentials API](https://cloud.google.com/iam/docs/reference/credentials/rest) (no key file required).
-* [IAMSigner](src/AffordableMobiles/GServerlessSupportLaravel/Integration/JWT/Signer/IAMSigner.php) for [lcobucci/jwt](https://github.com/lcobucci/jwt) using [IAM Credentials API](https://cloud.google.com/iam/docs/reference/credentials/rest).
+* [IAMSigner](src/AffordableMobiles/GServerlessSupportLaravel/Security/Signers/IAMSigner.php) for [lcobucci/jwt](https://github.com/lcobucci/jwt) using [IAM Credentials API](https://cloud.google.com/iam/docs/reference/credentials/rest).
 * Examples for push-to-deploy from Git via Cloud Build with Secret Manager (see [docs/cloudbuild.md](docs/cloudbuild.md))
 
 ## Installation

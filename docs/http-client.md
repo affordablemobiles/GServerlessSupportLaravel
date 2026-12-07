@@ -6,9 +6,10 @@ It bundles core outbound HTTP operational concerns into a single opt-in service 
 
 1. **Global Default Options**: Applies shared timeouts, TLS verification, and `CURLOPT_RESOLVE` overrides across all `Http::` calls from `config/gserverlesssupport.php` (`http.options`).
 2. **Automatic Connection Retries**: Automatically retries transient serverless TCP/TLS connect timeouts only by default (`retry_on_status => []`, `retry_on_timeout => true`) using exponential backoff with jitter (or configurable sub-second `retry_delay_ms`) via `GuzzleRetryMiddleware`, preventing multiplicative retries when combined with Laravel's `Http::retry()`. Explicit HTTP `429`/`503` exponential backoff is available per call site via `Http::exponentialRetry()`.
-3. **Passive TLS Certificate Expiry Monitoring**: Passively inspects remote server certificate chains during normal HTTPS handshakes (via libcurl `CURLOPT_CERTINFO`) with zero active probing, instance-scoped throttling, and lifetime-aware thresholds via `TlsCertificateMonitorMiddleware`.
-4. **Automated SRE Error Telemetry & Deduplication**: Intercepts outbound HTTP transport drops and upstream provider errors (5xx server outages and critical 4xx authorization/quota failures), reporting them directly to **Google Cloud Error Reporting** with zero-cardinality signatures while automatically registering exception deduplication on Laravel's exception handler.
-5. **Convenience Macros**: Adds `Http::exponentialRetry()`, `Http::ping()`, `Response::xml()`, and `Response::sentHeader()`.
+3. **Pluggable Outbound Authentication**: Automatically injects Google IAP/OIDC, Google OAuth2, OAuth 2.0, OAuth 1.0a TBA, WSSE, Payload Signatures, mTLS, or API keys based on your declarative `http.auth.hosts` map via `AuthTokenMiddleware`.
+4. **Passive TLS Certificate Expiry Monitoring**: Passively inspects remote server certificate chains during normal HTTPS handshakes (via libcurl `CURLOPT_CERTINFO`) with zero active probing, instance-scoped throttling, and lifetime-aware thresholds via `TlsCertificateMonitorMiddleware`.
+5. **Automated SRE Error Telemetry & Deduplication**: Intercepts outbound HTTP transport drops and upstream provider errors (5xx server outages and critical 4xx authorization/quota failures), reporting them directly to **Google Cloud Error Reporting** with zero-cardinality signatures while automatically registering exception deduplication on Laravel's exception handler.
+6. **Convenience Macros**: Adds `Http::exponentialRetry()`, `Http::withOutboundAuth()`, `Http::withClientCert()`, `Http::ping()`, `Response::xml()`, and `Response::sentHeader()`.
 
 ---
 
@@ -23,6 +24,7 @@ It bundles core outbound HTTP operational concerns into a single opt-in service 
 - [Passive TLS Certificate Expiry Monitoring](#passive-tls-certificate-expiry-monitoring)
   - [Lifetime-Aware Thresholds (Short-Lived Certs)](#lifetime-aware-thresholds-short-lived-certs)
   - [Structured Log Payload & Alerting](#structured-log-payload--alerting)
+- [Outbound Authentication & The 4-Tier Configuration Architecture](#outbound-authentication--the-4-tier-configuration-architecture)
 - [Full Configuration Reference](#full-configuration-reference)
 - [Egress Proxying Best Practices (`https_proxy` & `no_proxy`)](#egress-proxying-best-practices-https_proxy--no_proxy)
 - [Development Overrides: DNS Resolution & TLS Verification](#development-overrides-dns-resolution--tls-verification)
@@ -145,6 +147,20 @@ When a leaf or intermediate certificate is within the threshold, the middleware 
 
 ---
 
+## Outbound Authentication & The 4-Tier Configuration Architecture
+
+`HttpClientServiceProvider` seamlessly integrates `AuthTokenMiddleware` with Laravel's `Http` client:
+
+1. **Tier 1 (Global Declarative Map)**: In `config/gserverlesssupport.php` under `http.auth.hosts` (with legacy `config/auth.php` `middleware.audience` merged behind it as a `@deprecated` fallback until Laravel 14).
+2. **Tier 2 (Request-Scoped Runtime Registry)**: Via `OutboundAuth::registerForRequest('api.partner.com/*', $config)`.
+3. **Tier 3 (Scoped Http Client Macros)**: Via `Http::macro('partnerClient', fn () => Http::withOutboundAuth(...))`.
+4. **Tier 4 (Per-Request DTOs)**: Directly inline via `Http::withOutboundAuth(OutboundAuth::...)`.
+
+> **Full Authentication Documentation:**
+> See **[docs/guzzle-auth.md](guzzle-auth.md)** for comprehensive guides on all drivers, `{uuid}` dynamic headers, mTLS, and keyless IAM/KMS JWT signing.
+
+---
+
 ## Full Configuration Reference
 
 In `config/gserverlesssupport.php`:
@@ -187,6 +203,10 @@ In `config/gserverlesssupport.php`:
         'report_5xx' => env('G_SERVERLESS_HTTP_REPORT_5XX', true),
         'report_4xx' => [401, 403, 429],
         'hosts'      => [],
+    ],
+    'auth' => [
+        'enabled' => env('G_SERVERLESS_HTTP_AUTH_ENABLED', true),
+        'hosts'   => [],
     ],
 ],
 ```

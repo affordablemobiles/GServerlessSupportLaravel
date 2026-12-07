@@ -13,6 +13,7 @@ return [
 
     // Authentication Settings
     'auth' => [
+        // @deprecated Configure outbound auth profiles under 'http.auth.hosts' below instead; scheduled for removal in Laravel 14.
         'middleware' => [
             'audience_map_location' => 'auth.middleware.audience',
         ],
@@ -106,6 +107,13 @@ return [
             //     ],
             // ],
             'hosts' => [],
+        ],
+
+        // Outbound authentication middleware & declarative per-host auth profiles
+        // Legacy config('auth.middleware.audience') is still merged behind 'hosts' for backwards compatibility (@deprecated; removal in Laravel 14).
+        'auth' => [
+            'enabled' => env('G_SERVERLESS_HTTP_AUTH_ENABLED', true),
+            'hosts'   => [],
         ],
     ],
 ];

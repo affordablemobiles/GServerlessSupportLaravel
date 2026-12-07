@@ -73,7 +73,11 @@ $res = $client->get('https://example-api.appspot.com/tasks/list', [
 
 ## AuthTokenMiddleware
 
-[AuthTokenMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Auth/Token/Middleware/AuthTokenMiddleware.php) provides a Guzzle compatible middleware that will inject Google IAP compatible OIDC tokens, or OAuth2 tokens (compatible with Google's own APIs) into outbound requests.
+[AuthTokenMiddleware](../src/AffordableMobiles/GServerlessSupportLaravel/Http/Middleware/AuthTokenMiddleware.php) provides a Guzzle compatible middleware that will inject Google IAP compatible OIDC tokens, Google OAuth2 tokens, OAuth 2.0 (RFC 6749 / RFC 7523), OAuth 1.0a TBA (RFC 5849), WSSE, Payload Signatures, mTLS, or custom API keys into outbound requests.
+
+> A `@deprecated` backwards-compatibility subclass remains at `AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware` until Laravel 14.
+>
+> **Full Documentation**: See [docs/guzzle-auth.md](guzzle-auth.md) for detailed configuration under `config/gserverlesssupport.php` (`http.auth.hosts`), RFC standards, keyless JWT signing with Google IAM/KMS, and per-request overrides.
 
 Once enabled, it looks for an "auth" value in the client options:
 * `google_oidc` for IAP compatible OIDC tokens.
@@ -84,41 +88,33 @@ When using OIDC tokens, either via `google_oidc` or `google_dynamic`, a closure 
 
 ### Example Usage
 
-By default, when using `AuthTokenMiddleware::factory()`, the middleware is configured for you automatically based on finding an audience mapping array (via Laravel's `config(...)` system, with `gserverlesssupport.auth.middleware.audience_map_location` containing the `config(...)` path to the actual mapping array itself), and will inject authentication into any requests that match entries in that domain mapping array.
+By default, when using `AuthTokenMiddleware::factory()`, the middleware reads your declarative host mapping array from `config/gserverlesssupport.php` under `http.auth.hosts`, and will inject authentication into any requests that match entries in that map:
 
-In `config/gserverlesssupport.php`, define the Laravel `config(...)` path to use for finding the audience mapping array, e.g.:
 ```php
+// config/gserverlesssupport.php
 return [
-    'auth' => [
-        'middleware' => [
-            'audience_map_location' => 'auth.middleware.audience',
+    'http' => [
+        'auth' => [
+            'enabled' => env('G_SERVERLESS_HTTP_AUTH_ENABLED', true),
+            'hosts'   => [
+                'api.example.com'         => '111111-aaaaaaaaa.apps.googleusercontent.com',
+                'example-api.appspot.com' => '222222-bbbbbbbbb.apps.googleusercontent.com',
+
+                'storage.googleapis.com'  => 'oauth2',
+            ],
         ],
     ],
 ];
 ```
 
-And following the above configured path, an example of the audience mapping array in `config/auth.php`:
-```php
-return [
-    ...
-
-    'middleware' => [
-        'audience' => [
-            'api.example.com'                   => '111111-aaaaaaaaa.apps.googleusercontent.com',
-            'example-api.appspot.com'           => '222222-bbbbbbbbb.apps.googleusercontent.com',
-
-            'storage.googleapis.com'            => 'oauth2',
-        ],
-    ],
-];
-```
+> **Legacy Backwards Compatibility (`@deprecated`)**: Existing applications configuring `config('auth.middleware.audience')` (via `gserverlesssupport.auth.middleware.audience_map_location`) continue to work unchanged — the legacy map is automatically merged **behind** `http.auth.hosts` and is scheduled for removal in Laravel 14.
 
 Then when used with Guzzle, if the request destination domain matches something in the audience mapping array, authentication will automatically be injected into the outbound request, e.g.:
 
 ```php
 use GuzzleHttp\Client;
 use GuzzleHttp\HandlerStack;
-use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\AuthTokenMiddleware;
 
 $stack = HandlerStack::create();
 $stack->push(AuthTokenMiddleware::factory(), 'auth_token');

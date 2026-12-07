@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Http;
 
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Exceptions\OutboundAuthenticationException;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\OutboundAuth;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\GuzzleRetryMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\TlsCertificateMonitorMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\OutboundHttpTelemetryListener;
+use AffordableMobiles\GServerlessSupportLaravel\Security\Certificates\CertificateMaterializer;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\ConnectionException;
@@ -69,13 +73,18 @@ class HttpClientServiceProvider extends ServiceProvider
         }
         $optInRetryMiddleware = GuzzleRetryMiddleware::factory();
 
-        // 2b. Passive TLS certificate expiration monitoring on outbound HTTPS handshakes
+        // 3. Global Auth token injection for outbound microservice and 3rd party calls
+        if ($config->get('gserverlesssupport.http.auth.enabled', true)) {
+            Http::globalMiddleware(static fn (callable $handler): callable => AuthTokenMiddleware::factory()($handler));
+        }
+
+        // 3b. Passive TLS certificate expiration monitoring on outbound HTTPS handshakes
         if ($config->get('gserverlesssupport.http.tls_monitor.enabled', true)) {
             $tlsMonitorOptions = (array) $config->get('gserverlesssupport.http.tls_monitor', []);
             Http::globalMiddleware(TlsCertificateMonitorMiddleware::factory($tlsMonitorOptions));
         }
 
-        // 3. Automated Error Reporting telemetry for outbound HTTP calls & exception deduplication
+        // 4. Automated Error Reporting telemetry for outbound HTTP calls & exception deduplication
         if ($config->get('gserverlesssupport.http.telemetry.enabled', true)) {
             $events->subscribe(OutboundHttpTelemetryListener::class);
 
@@ -89,6 +98,13 @@ class HttpClientServiceProvider extends ServiceProvider
                     $shouldSkip = static function (\Throwable $e): bool {
                         if ($e instanceof UpstreamHttpException) {
                             return false;
+                        }
+
+                        if ($e instanceof OutboundAuthenticationException) {
+                            $response = $e->getResponse();
+
+                            return (null !== $response && OutboundHttpTelemetryListener::wasReported($response))
+                                || OutboundHttpTelemetryListener::wasCauseReported($e);
                         }
 
                         if (($e instanceof RequestException || $e instanceof ConnectionException) && OutboundHttpTelemetryListener::wasReported($e)) {
@@ -109,7 +125,7 @@ class HttpClientServiceProvider extends ServiceProvider
             }
         }
 
-        // 4. Register PendingRequest::exponentialRetry() macro (also callable via Http::exponentialRetry())
+        // 5. Register PendingRequest::exponentialRetry() macro (also callable via Http::exponentialRetry())
         PendingRequest::macro('exponentialRetry', function (int $maxAttempts = 4, array $options = []) use ($globalRetryMiddleware, $optInRetryMiddleware): PendingRequest {
             /** @var PendingRequest $this */
             $effectiveOptions = array_replace([
@@ -139,7 +155,34 @@ class HttpClientServiceProvider extends ServiceProvider
             return $this;
         });
 
-        // 5. Register Http::ping() macro for simple egress / healthcheck probes
+        // 6. Register withOutboundAuth macro on PendingRequest and Http facade
+        // Scope isolation is established per top-level send inside AuthTokenMiddleware so reused
+        // PendingRequest instances targeting multiple origins never bleed redirect state.
+        PendingRequest::macro('withOutboundAuth', function (#[\SensitiveParameter] mixed $auth) {
+            // @var PendingRequest $this
+            return $this->withOptions([
+                'outbound_auth' => $auth,
+            ]);
+        });
+
+        // 7. Register withClientCert macro for mTLS on PendingRequest and Http facade
+        PendingRequest::macro('withClientCert', function (#[\SensitiveParameter] array|string $cert, #[\SensitiveParameter] array|string|null $key = null, #[\SensitiveParameter] ?string $certPassword = null, #[\SensitiveParameter] ?string $keyPassword = null, bool $inMemory = true) {
+            /** @var PendingRequest $this */
+            $options = [];
+
+            CertificateMaterializer::bindToRequestOptions(
+                $options,
+                $cert,
+                $key,
+                $certPassword,
+                $keyPassword,
+                $inMemory,
+            );
+
+            return $this->withOptions($options);
+        });
+
+        // 8. Register Http::ping() macro for simple egress / healthcheck probes
         Http::macro('ping', function (string $url, int $timeout = 2): bool {
             // @var \Illuminate\Http\Client\Factory $this
             try {
@@ -155,7 +198,7 @@ class HttpClientServiceProvider extends ServiceProvider
             }
         });
 
-        // 6. Register Response::xml() macro for XML payload parsing (mirrors Response::json()/object() returning null on empty or invalid XML)
+        // 9. Register Response::xml() macro for XML payload parsing (mirrors Response::json()/object() returning null on empty or invalid XML)
         Response::macro('xml', function (int $options = LIBXML_NOCDATA | LIBXML_NONET): ?\SimpleXMLElement {
             /** @var Response $this */
             $body = $this->body();
@@ -177,10 +220,18 @@ class HttpClientServiceProvider extends ServiceProvider
             }
         });
 
-        // 7. Register Response::sentHeader() macro for inspecting headers sent on the wire
+        // 10. Register Response::sentHeader() macro for inspecting headers sent on the wire
         Response::macro('sentHeader', function (string $name): ?string {
             /** @var Response $this */
-            $psrRequest = $this->transferStats?->getRequest();
+            $sentRequest = AuthTokenMiddleware::getSentRequest($this->toPsrResponse());
+            if (null !== $sentRequest && $sentRequest->hasHeader($name)) {
+                $value = $sentRequest->getHeaderLine($name);
+                if ('' !== $value) {
+                    return $value;
+                }
+            }
+
+            $psrRequest = $this->transferStats?->getRequest() ?? $sentRequest;
             if (null === $psrRequest) {
                 return null;
             }
@@ -189,5 +240,12 @@ class HttpClientServiceProvider extends ServiceProvider
 
             return '' !== $value ? $value : null;
         });
+
+        // 11. Reset request-scoped runtime auth registry at the end of request lifecycle
+        if (method_exists($this->app, 'terminating')) {
+            $this->app->terminating(static function (): void {
+                OutboundAuth::clearRequestMap();
+            });
+        }
     }
 }

@@ -37,9 +37,20 @@ class OAuth2
      */
     public static function fetchToken()
     {
+        return (string) (self::fetchTokenWithExpiry()['access_token'] ?? '');
+    }
+
+    /**
+     * Fetch an OAuth2 access token payload including remaining lifetime metadata (`expires_in`)
+     * directly from GCECredentials.
+     *
+     * @return array<string,mixed>
+     */
+    public static function fetchTokenWithExpiry(): array
+    {
         $g = new GCECredentials();
 
-        return $g->fetchAuthToken()['access_token'];
+        return $g->fetchAuthToken();
     }
 
     /**
@@ -52,7 +63,7 @@ class OAuth2
      *
      * @throws InvalidTokenException if the token is invalid
      */
-    public static function validateToken($token)
+    public static function validateToken(#[\SensitiveParameter] $token)
     {
         $response = null;
 

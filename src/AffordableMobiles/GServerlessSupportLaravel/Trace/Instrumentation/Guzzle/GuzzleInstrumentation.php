@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle;
 
-use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\OutboundAuth;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\ChainAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Strategies\GoogleOidcAuthenticator;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\GuzzleRetryMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\TlsCertificateMonitorMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Support\UriMatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Security\Redaction\ExceptionRedactor;
 use AffordableMobiles\GServerlessSupportLaravel\Security\Redaction\UrlRedactor;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
@@ -116,11 +120,10 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     }
                 }
 
-                // When INJECT_GUZZLE_MIDDLEWARE is enabled, skip duplicate retry & tls_monitor injection on Laravel's
-                // Http client (already registered by HttpClientServiceProvider), while still injecting
-                // AuthTokenMiddleware so legacy audience maps continue working.
+                // When INJECT_GUZZLE_MIDDLEWARE is enabled, only inject onto raw Guzzle clients
+                // (requests from Laravel's Http client already have retry, auth, and tls_monitor registered via HttpClientServiceProvider).
                 try {
-                    if (!empty(env('INJECT_GUZZLE_MIDDLEWARE', null))) {
+                    if (empty($options['_gserverless_http_client']) && !empty(env('INJECT_GUZZLE_MIDDLEWARE', null))) {
                         if (isset($options['handler']) && $options['handler'] instanceof HandlerStack) {
                             self::$injectedStacks ??= new \WeakMap();
                             $state = self::$injectedStacks[$options['handler']] ?? [
@@ -130,30 +133,23 @@ class GuzzleInstrumentation implements InstrumentationInterface
                                 'tls_monitor_checked' => false,
                             ];
 
-                            $isLaravelHttp = !empty($options['_gserverless_http_client']);
-
-                            if (!$isLaravelHttp) {
-                                if (!$state['retry']) {
-                                    $options['handler']->remove('retry');
-                                    $options['handler']->push(GuzzleRetryMiddleware::factory(), 'retry');
-                                    $state['retry'] = true;
-                                }
-                                $spanBuilder->setAttribute('middleware_injected.retry', 'true');
+                            if (!$state['retry']) {
+                                $options['handler']->remove('retry');
+                                $options['handler']->push(GuzzleRetryMiddleware::factory(), 'retry');
+                                $state['retry'] = true;
                             }
+                            $spanBuilder->setAttribute('middleware_injected.retry', 'true');
 
-                            $needsAuth = !$state['auth'];
-                            $needsTls  = !$isLaravelHttp && !$state['tls_monitor_checked'];
-
-                            if ($needsAuth || $needsTls) {
+                            if (!$state['auth'] || !$state['tls_monitor_checked']) {
                                 $app = app();
                                 if ($app instanceof ApplicationContract && $app->isBooted()) {
-                                    if ($needsAuth) {
+                                    if (!$state['auth']) {
                                         $options['handler']->remove('auth_token');
                                         $options['handler']->push(AuthTokenMiddleware::factory(), 'auth_token');
                                         $state['auth'] = true;
                                     }
 
-                                    if ($needsTls) {
+                                    if (!$state['tls_monitor_checked']) {
                                         $tlsEnabled = true;
 
                                         try {
@@ -190,7 +186,14 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     SimpleSpan::attachStackTrace($span);
                 }
                 $context = $span->storeInContext($parentContext);
-                $propagator->inject($request, HeadersPropagator::instance(), $context);
+
+                // Conditionally propagate trace headers (prevent metadata leaks to external 3rd party domains)
+                if (self::shouldPropagateTraceHeaders($request, $options)) {
+                    $propagator->inject($request, HeadersPropagator::instance(), $context);
+                    $span->setAttribute('trace_propagation.enabled', 'true');
+                } else {
+                    $span->setAttribute('trace_propagation.enabled', 'false');
+                }
 
                 Context::storage()->attach($context);
 
@@ -224,9 +227,10 @@ class GuzzleInstrumentation implements InstrumentationInterface
                 $promise->then(
                     onFulfilled: static function (ResponseInterface $response) use ($request, $span) {
                         if ($request instanceof RequestInterface) {
-                            $span->setAttribute(TraceAttributes::URL_FULL, UrlRedactor::redact((string) $request->getUri()));
-                            $span->setAttribute(TraceAttributes::URL_PATH, UrlRedactor::redactPath($request->getUri()->getPath()));
-                            $span->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $request->getBody()->getSize() ?? $request->getHeaderLine('Content-Length'));
+                            $finalRequest = AuthTokenMiddleware::getSentRequest($response) ?? $request;
+                            $span->setAttribute(TraceAttributes::URL_FULL, UrlRedactor::redact((string) $finalRequest->getUri()));
+                            $span->setAttribute(TraceAttributes::URL_PATH, UrlRedactor::redactPath($finalRequest->getUri()->getPath()));
+                            $span->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $finalRequest->getBody()->getSize() ?? $finalRequest->getHeaderLine('Content-Length'));
                         }
 
                         $span->setAttribute(TraceAttributes::HTTP_RESPONSE_STATUS_CODE, $response->getStatusCode());
@@ -306,5 +310,161 @@ class GuzzleInstrumentation implements InstrumentationInterface
         }
 
         return $spanName;
+    }
+
+    /**
+     * Trace Propagation Rule Engine.
+     *
+     * Evaluation order:
+     * 1. Explicit `gserverlesssupport.trace.propagate_hosts` rules (explicit `false` denies take precedence over all automatic allows).
+     * 2. Internal Google Serverless compute domains & localhost (excludes public `*.googleapis.com` APIs).
+     * 3. Effective outbound auth entry resolved via AuthTokenMiddleware's exact precedence (Tier 4 -> Tier 2 -> Tier 1),
+     *    dereferencing any `config:...` pointers before classifying whether it is an internal OIDC target.
+     *
+     * @param array<string,mixed> $options
+     */
+    private static function shouldPropagateTraceHeaders(RequestInterface $request, array $options): bool
+    {
+        $uri  = $request->getUri();
+        $host = strtolower($uri->getHost());
+        $path = $uri->getPath() ?: '/';
+
+        // 1. Evaluate explicit propagate_hosts rules first so explicit `false` denies override automatic allows
+        $propagateHosts = [];
+
+        try {
+            $propagateHosts = (array) config('gserverlesssupport.trace.propagate_hosts', []);
+        } catch (\Throwable) {
+            $propagateHosts = [];
+        }
+
+        if (!empty($propagateHosts)) {
+            $matched = UriMatcher::matchHostAndPath($propagateHosts, $host, $path);
+            if (null !== $matched) {
+                return false !== $matched;
+            }
+        }
+
+        // 2. Always propagate to Google Serverless compute domains and internal loops (excludes public *.googleapis.com APIs)
+        if (
+            str_ends_with($host, '.run.app')
+            || str_ends_with($host, '.appspot.com')
+            || str_ends_with($host, '.cloudfunctions.net')
+            || str_ends_with($host, '.internal')
+            || 'localhost' === $host
+            || '127.0.0.1' === $host
+        ) {
+            return true;
+        }
+
+        // 3. Resolve ONLY the single effective auth entry using AuthTokenMiddleware's precedence
+        // (do not fall through from explicit non-OIDC / `auth => false` / request-scoped non-OIDC to global OIDC)
+        [$effectiveAuth, $allowRawStringAudience] = self::resolveEffectiveAuthEntry($request, $options);
+
+        return null !== $effectiveAuth && self::isOidcAuthConfig($effectiveAuth, $allowRawStringAudience);
+    }
+
+    /**
+     * Select the single effective outbound auth configuration entry matching AuthTokenMiddleware's precedence.
+     *
+     * @param array<string,mixed> $options
+     *
+     * @return array{0: mixed, 1: bool} [dereferenced entry, whether plain non-empty strings represent OIDC audiences]
+     */
+    private static function resolveEffectiveAuthEntry(RequestInterface $request, array $options): array
+    {
+        // Tier 4: Explicit per-request `outbound_auth` or explicit `auth` (anything other than null / 'google_dynamic')
+        if (\array_key_exists('outbound_auth', $options) && null !== $options['outbound_auth']) {
+            return [AuthTokenMiddleware::dereferenceConfigPointer($options['outbound_auth']), false];
+        }
+
+        if (\array_key_exists('auth', $options) && null !== $options['auth'] && 'google_dynamic' !== $options['auth']) {
+            return [AuthTokenMiddleware::dereferenceConfigPointer($options['auth']), false];
+        }
+
+        $uri = $request->getUri();
+
+        // Tier 2: Request-scoped registry (OutboundAuth::getRequestMap())
+        $requestMap = OutboundAuth::getRequestMap();
+        if (!empty($requestMap)) {
+            $matched = AuthTokenMiddleware::dereferenceConfigPointer(UriMatcher::match($requestMap, $uri));
+            if (null !== $matched) {
+                return [$matched, true];
+            }
+        }
+
+        // Tier 1: Global configured hosts map (http.auth.hosts merged over legacy auth.middleware.audience)
+        $hostsMap = AuthTokenMiddleware::resolveConfiguredHosts();
+        if (!empty($hostsMap)) {
+            $matched = AuthTokenMiddleware::dereferenceConfigPointer(UriMatcher::match($hostsMap, $uri));
+            if (null !== $matched) {
+                return [$matched, true];
+            }
+        }
+
+        return [null, false];
+    }
+
+    /**
+     * Determine whether a dereferenced auth configuration entry represents an internal OIDC service.
+     */
+    private static function isOidcAuthConfig(mixed $config, bool $allowRawStringAudience = true): bool
+    {
+        $config = AuthTokenMiddleware::dereferenceConfigPointer($config);
+
+        if ($config instanceof GoogleOidcAuthenticator) {
+            return true;
+        }
+
+        if ($config instanceof ChainAuthenticator) {
+            return $config->hasOidcAuthenticator();
+        }
+
+        if (\is_string($config)) {
+            if ('' === $config) {
+                return false;
+            }
+
+            if ('google_oidc' === $config) {
+                return true;
+            }
+
+            if (!$allowRawStringAudience) {
+                return false;
+            }
+
+            return !\in_array($config, ['oauth2', 'google_oauth2', 'google_dynamic'], true);
+        }
+
+        if (\is_array($config)) {
+            if (array_is_list($config)) {
+                return false;
+            }
+
+            $explicitDriver = $config['driver'] ?? $config['type'] ?? null;
+
+            if ('chain' === $explicitDriver) {
+                $subConfigs = $config['authenticators'] ?? $config['drivers'] ?? [];
+                if (\is_array($subConfigs)) {
+                    foreach ($subConfigs as $subConfig) {
+                        if (self::isOidcAuthConfig($subConfig, true)) {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            }
+
+            if (null !== $explicitDriver && !\in_array($explicitDriver, ['google_oidc', 'oidc'], true)) {
+                return false;
+            }
+
+            $audience = $config['audience'] ?? $config['target_audience'] ?? '';
+
+            return \is_string($audience) && '' !== $audience && 'oauth2' !== $audience;
+        }
+
+        return false;
     }
 }

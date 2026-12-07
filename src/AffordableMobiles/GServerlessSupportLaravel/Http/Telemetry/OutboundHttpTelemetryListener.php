@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry;
 
+use AffordableMobiles\GServerlessSupportLaravel\Http\Auth\Exceptions\OutboundAuthenticationException;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Support\UriMatcher;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\Exceptions\UpstreamClientException;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\Exceptions\UpstreamServerException;
@@ -60,6 +62,13 @@ class OutboundHttpTelemetryListener
 
         if ($exception instanceof RequestException) {
             $psr = $exception->response->toPsrResponse();
+            if (isset(self::$reportedItems[$psr])) {
+                return true;
+            }
+        }
+
+        if ($exception instanceof OutboundAuthenticationException && null !== $exception->getResponse()) {
+            $psr = $exception->getResponse();
             if (isset(self::$reportedItems[$psr])) {
                 return true;
             }
@@ -179,6 +188,15 @@ class OutboundHttpTelemetryListener
         }
 
         $status = $response->status();
+
+        // If 401 was intercepted for retry by AuthTokenMiddleware, suppress telemetry
+        if (AuthTokenMiddleware::isResponseRetried($response->toPsrResponse())) {
+            return false;
+        }
+
+        if (401 === $status && AuthTokenMiddleware::isInitialRetryableAttempt($request?->toPsrRequest(), $response->toPsrResponse())) {
+            return false;
+        }
 
         // 5xx Server Errors
         if ($response->serverError()) {

@@ -64,6 +64,28 @@ return [
             ],
         ],
 
+        // Passively monitor remote TLS certificate expiration during normal HTTPS handshakes
+        'tls_monitor' => [
+            'enabled'                => env('G_SERVERLESS_HTTP_TLS_MONITOR_ENABLED', true),
+            'warning_days'           => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_WARNING_DAYS', 6),
+            'lifetime_fraction'      => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_LIFETIME_FRACTION', 0.25),
+            'check_interval_seconds' => (int) env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_INTERVAL', 21600),
+            'check_chain'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_CHAIN', true),
+            'log_level'              => env('G_SERVERLESS_HTTP_TLS_MONITOR_LOG_LEVEL', 'warning'),
+            'log_channel'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_LOG_CHANNEL'),
+
+            // Per-host overrides (supports exact hostnames and wildcards like '*.example.com')
+            // 'hosts' => [
+            //     'legacy-partner.example.com' => [
+            //         'warning_days' => 14,
+            //     ],
+            //     '*.internal.example.com' => [
+            //         'enabled' => false,
+            //     ],
+            // ],
+            'hosts' => [],
+        ],
+
         // Automatically report outbound connection drops and upstream 5xx/4xx errors to Error Reporting
         'telemetry' => [
             'enabled'    => env('G_SERVERLESS_HTTP_TELEMETRY_ENABLED', true),

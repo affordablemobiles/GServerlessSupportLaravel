@@ -6,8 +6,9 @@ It bundles core outbound HTTP operational concerns into a single opt-in service 
 
 1. **Global Default Options**: Applies shared timeouts, TLS verification, and `CURLOPT_RESOLVE` overrides across all `Http::` calls from `config/gserverlesssupport.php` (`http.options`).
 2. **Automatic Connection Retries**: Automatically retries transient serverless TCP/TLS connect timeouts only by default (`retry_on_status => []`, `retry_on_timeout => true`) using exponential backoff with jitter (or configurable sub-second `retry_delay_ms`) via `GuzzleRetryMiddleware`, preventing multiplicative retries when combined with Laravel's `Http::retry()`. Explicit HTTP `429`/`503` exponential backoff is available per call site via `Http::exponentialRetry()`.
-3. **Automated SRE Error Telemetry & Deduplication**: Intercepts outbound HTTP transport drops and upstream provider errors (5xx server outages and critical 4xx authorization/quota failures), reporting them directly to **Google Cloud Error Reporting** with zero-cardinality signatures while automatically registering exception deduplication on Laravel's exception handler.
-4. **Convenience Macros**: Adds `Http::exponentialRetry()`, `Http::ping()`, `Response::xml()`, and `Response::sentHeader()`.
+3. **Passive TLS Certificate Expiry Monitoring**: Passively inspects remote server certificate chains during normal HTTPS handshakes (via libcurl `CURLOPT_CERTINFO`) with zero active probing, instance-scoped throttling, and lifetime-aware thresholds via `TlsCertificateMonitorMiddleware`.
+4. **Automated SRE Error Telemetry & Deduplication**: Intercepts outbound HTTP transport drops and upstream provider errors (5xx server outages and critical 4xx authorization/quota failures), reporting them directly to **Google Cloud Error Reporting** with zero-cardinality signatures while automatically registering exception deduplication on Laravel's exception handler.
+5. **Convenience Macros**: Adds `Http::exponentialRetry()`, `Http::ping()`, `Response::xml()`, and `Response::sentHeader()`.
 
 ---
 
@@ -19,6 +20,9 @@ It bundles core outbound HTTP operational concerns into a single opt-in service 
   - [How Outbound Telemetry Works in Practice](#how-outbound-telemetry-works-in-practice)
   - [Google Cloud Error Reporting Aggregation Mechanics](#google-cloud-error-reporting-aggregation-mechanics)
   - [Automatic Exception Deduplication](#automatic-exception-deduplication)
+- [Passive TLS Certificate Expiry Monitoring](#passive-tls-certificate-expiry-monitoring)
+  - [Lifetime-Aware Thresholds (Short-Lived Certs)](#lifetime-aware-thresholds-short-lived-certs)
+  - [Structured Log Payload & Alerting](#structured-log-payload--alerting)
 - [Full Configuration Reference](#full-configuration-reference)
 - [Egress Proxying Best Practices (`https_proxy` & `no_proxy`)](#egress-proxying-best-practices-https_proxy--no_proxy)
 - [Development Overrides: DNS Resolution & TLS Verification](#development-overrides-dns-resolution--tls-verification)
@@ -97,6 +101,50 @@ When telemetry is enabled, `HttpClientServiceProvider::boot()` automatically con
 
 ---
 
+## Passive TLS Certificate Expiry Monitoring
+
+`TlsCertificateMonitorMiddleware` passively inspects the peer's X.509 certificate chain during normal outbound HTTPS requests — **without active probing or extra network connections**.
+
+- **Zero Steady-State Overhead**: Each `host:port` is throttled using an in-process map backed by the `instance-scoped` cache store (default `21600` seconds / 6 hours). On cache hits (~99.9% of requests), `CURLOPT_CERTINFO` is not even enabled.
+- **Keep-Alive & Test Safe**: When libcurl reuses an existing keep-alive TLS socket or when `Http::fake()` is active, `certinfo` is empty and the middleware safely no-ops without marking the host as checked (so the next fresh handshake is still inspected).
+- **Per-Request Opt-Out**: Pass `'tls_monitor_enabled' => false` in request options to skip monitoring for a specific request.
+
+### Lifetime-Aware Thresholds (Short-Lived Certs)
+
+To avoid alert fatigue as public certificate lifetimes shorten (e.g. 47-day certificates or 6-day short-lived ACME certificates that renew close to expiry), the warning threshold is computed as:
+
+$$\text{threshold} = \min(\text{warning\_days},\ \text{cert\_lifetime} \times \text{lifetime\_fraction})$$
+
+With the defaults (`warning_days = 6`, `lifetime_fraction = 0.25`):
+- **Standard certificates (30–398 days)**: Warns when `<= 6` days remain (covering weekends and bank holidays).
+- **Short-lived certificates (e.g. 6-day ACME)**: Warns when `<= 1.5` days (36 hours) remain.
+- Set `'lifetime_fraction' => null` to enforce a strict fixed `warning_days` threshold.
+
+### Structured Log Payload & Alerting
+
+When a leaf or intermediate certificate is within the threshold, the middleware emits a structured `WARNING` log (which does not pollute Cloud Error Reporting) that you can turn into a Cloud Logging log-based metric or alert policy (`jsonPayload.context.event="tls_certificate_expiring"`):
+
+```json
+{
+  "message": "[api.example.com:443] TLS certificate expiring soon (4.5 days remaining)",
+  "context": {
+    "event": "tls_certificate_expiring",
+    "tls_host": "api.example.com",
+    "tls_port": 443,
+    "tls_chain_index": 0,
+    "tls_cert_subject": "CN=api.example.com",
+    "tls_cert_issuer": "CN=Example CA",
+    "tls_starts_at": "2026-08-01T00:00:00+00:00",
+    "tls_expires_at": "2026-11-30T00:00:00+00:00",
+    "tls_days_remaining": 4.5,
+    "tls_lifetime_days": 121.0,
+    "tls_threshold_days": 6
+  }
+}
+```
+
+---
+
 ## Full Configuration Reference
 
 In `config/gserverlesssupport.php`:
@@ -123,6 +171,16 @@ In `config/gserverlesssupport.php`:
             // 'max_retry_delay_ms' => 2000,
             // 'give_up_after_secs' => 10,
         ],
+    ],
+    'tls_monitor' => [
+        'enabled'                => env('G_SERVERLESS_HTTP_TLS_MONITOR_ENABLED', true),
+        'warning_days'           => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_WARNING_DAYS', 6),
+        'lifetime_fraction'      => (float) env('G_SERVERLESS_HTTP_TLS_MONITOR_LIFETIME_FRACTION', 0.25),
+        'check_interval_seconds' => (int) env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_INTERVAL', 21600),
+        'check_chain'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_CHECK_CHAIN', true),
+        'log_level'              => env('G_SERVERLESS_HTTP_TLS_MONITOR_LOG_LEVEL', 'warning'),
+        'log_channel'            => env('G_SERVERLESS_HTTP_TLS_MONITOR_LOG_CHANNEL'),
+        'hosts'                  => [],
     ],
     'telemetry' => [
         'enabled'    => env('G_SERVERLESS_HTTP_TELEMETRY_ENABLED', true),

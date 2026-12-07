@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Http;
 
 use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\GuzzleRetryMiddleware;
+use AffordableMobiles\GServerlessSupportLaravel\Http\Middleware\TlsCertificateMonitorMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\Exceptions\UpstreamHttpException;
 use AffordableMobiles\GServerlessSupportLaravel\Http\Telemetry\OutboundHttpTelemetryListener;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -67,6 +68,12 @@ class HttpClientServiceProvider extends ServiceProvider
             Http::globalMiddleware($globalRetryMiddleware);
         }
         $optInRetryMiddleware = GuzzleRetryMiddleware::factory();
+
+        // 2b. Passive TLS certificate expiration monitoring on outbound HTTPS handshakes
+        if ($config->get('gserverlesssupport.http.tls_monitor.enabled', true)) {
+            $tlsMonitorOptions = (array) $config->get('gserverlesssupport.http.tls_monitor', []);
+            Http::globalMiddleware(TlsCertificateMonitorMiddleware::factory($tlsMonitorOptions));
+        }
 
         // 3. Automated Error Reporting telemetry for outbound HTTP calls & exception deduplication
         if ($config->get('gserverlesssupport.http.telemetry.enabled', true)) {

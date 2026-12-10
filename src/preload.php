@@ -114,12 +114,10 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             $resourceAttributes = array_filter([
                 'gcp.project_id'    => $projectId,
                 'service.namespace' => $projectId,
-                'service.name'      => 'unknown_service:php' === $defaultResource->getAttributes()->get('service.name')
-                    ? ('default' === $serviceName ? ($projectId ?? $serviceName) : $serviceName)
-                    : null,
-                'faas.name'       => $serviceName,
-                'service.version' => $serviceVersion,
-                'faas.version'    => $serviceVersion,
+                'service.name'      => 'default' === $serviceName ? ($projectId ?? $serviceName) : $serviceName,
+                'faas.name'         => $serviceName,
+                'service.version'   => $serviceVersion,
+                'faas.version'      => $serviceVersion,
             ], is_string(...));
 
             $resource = [] !== $resourceAttributes

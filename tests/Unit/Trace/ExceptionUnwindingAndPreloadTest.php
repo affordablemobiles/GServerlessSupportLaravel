@@ -138,6 +138,38 @@ final class ExceptionUnwindingAndPreloadTest extends TestCase
         self::assertCount(2, $exported->getEvents());
     }
 
+    public function testReportExceptionHandlerRecordsOnBothActiveSpanAndPendingBootstrapSpan(): void
+    {
+        $tracer    = $this->tracerProvider->getTracer('test');
+        $bootSpan  = $tracer->spanBuilder('laravel/bootstrap')->startSpan();
+        $this->setBootSpan($bootSpan);
+
+        $httpSpan  = $tracer->spanBuilder('GET /boot-fail')->startSpan();
+        $httpScope = $httpSpan->activate();
+
+        try {
+            Report::exceptionHandler(new \RuntimeException('Service provider boot failed'), 500);
+        } finally {
+            $httpScope->detach();
+            $httpSpan->end();
+            LaravelBootInstrumentation::finalizeBootstrapSpan();
+        }
+
+        self::assertCount(2, $this->exportedSpans);
+
+        $byName = [];
+        foreach ($this->exportedSpans as $exported) {
+            $byName[$exported->getName()] = $exported;
+        }
+
+        foreach (['GET /boot-fail', 'laravel/bootstrap'] as $name) {
+            self::assertArrayHasKey($name, $byName);
+            self::assertSame(StatusCode::STATUS_ERROR, $byName[$name]->getStatus()->getCode());
+            self::assertSame('Service provider boot failed', $byName[$name]->getStatus()->getDescription());
+            self::assertCount(1, $byName[$name]->getEvents());
+        }
+    }
+
     public function testReportExceptionHandlerFallsBackToBootstrapSpanWhenNoActiveSpan(): void
     {
         $tracer   = $this->tracerProvider->getTracer('test');

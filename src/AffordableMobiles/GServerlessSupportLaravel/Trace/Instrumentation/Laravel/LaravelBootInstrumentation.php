@@ -24,10 +24,10 @@ class LaravelBootInstrumentation implements InstrumentationInterface
 
     private static ?SpanInterface $bootSpan = null;
 
-    public static function recordBootstrapException(\Throwable $exception, int $statusCode = 500): void
+    public static function recordBootstrapException(\Throwable $exception, int $statusCode = 500, ?SpanInterface $alreadyRecordedSpan = null): void
     {
         $span = self::$bootSpan;
-        if (null === $span || !$span->isRecording()) {
+        if (null === $span || $span === $alreadyRecordedSpan || !$span->isRecording()) {
             return;
         }
 

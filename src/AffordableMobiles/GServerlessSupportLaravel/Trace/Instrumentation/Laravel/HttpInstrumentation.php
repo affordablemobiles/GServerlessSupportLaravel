@@ -14,6 +14,7 @@ use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
 use OpenTelemetry\SemConv\TraceAttributes;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -96,7 +97,10 @@ class HttpInstrumentation implements InstrumentationInterface
 
                 if ($span) {
                     if ($response) {
-                        if ($response->getStatusCode() >= 400) {
+                        if (
+                            $response->getStatusCode() >= 400
+                            && !($span instanceof ReadableSpanInterface && StatusCode::STATUS_ERROR === $span->toSpanData()->getStatus()->getCode())
+                        ) {
                             $span->setStatus(StatusCode::STATUS_ERROR);
                         }
                         $span->setAttribute(TraceAttributes::HTTP_RESPONSE_STATUS_CODE, $response->getStatusCode());

@@ -75,9 +75,11 @@ class Report
             if ($status_code >= 500) {
                 $activeSpan->setStatus(StatusCode::STATUS_ERROR, $ex->getMessage());
             }
-        } else {
-            LaravelBootInstrumentation::recordBootstrapException($ex, $status_code);
         }
+
+        // Service-provider boot failures occur inside Kernel::handle() while the HTTP span is
+        // already active; still annotate any pending laravel/bootstrap span (avoiding duplicates).
+        LaravelBootInstrumentation::recordBootstrapException($ex, $status_code, $activeSpan);
 
         $message = \sprintf('PHP Notice: %s', (string) $ex);
 

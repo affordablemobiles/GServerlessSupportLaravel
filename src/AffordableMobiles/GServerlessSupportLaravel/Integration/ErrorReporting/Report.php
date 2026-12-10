@@ -21,6 +21,14 @@ class Report
 {
     public const DEFAULT_LOGNAME = 'exception';
 
+    private const FATAL_ERROR_TYPES = [
+        E_ERROR,
+        E_PARSE,
+        E_COMPILE_ERROR,
+        E_CORE_ERROR,
+        E_USER_ERROR,
+    ];
+
     /** @var PsrLogger */
     public static $psrLogger;
 
@@ -215,14 +223,27 @@ class Report
         return true;
     }
 
-    public static function attachFatalErrorIfPresent(SpanInterface $span): void
+    /**
+     * Snapshot the last PHP error if it represents a fatal error.
+     *
+     * @return null|array{type: int, message: string, file: string, line: int}
+     */
+    public static function captureFatalError(): ?array
+    {
+        return self::normalizeFatalError(error_get_last());
+    }
+
+    /**
+     * @param null|array{type: int, message: string, file: string, line: int} $capturedError
+     */
+    public static function attachFatalErrorIfPresent(SpanInterface $span, ?array $capturedError = null): void
     {
         if (!$span->isRecording()) {
             return;
         }
 
-        $err = error_get_last();
-        if (null === $err || !\in_array($err['type'], [E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR, E_USER_ERROR], true)) {
+        $err = self::normalizeFatalError($capturedError) ?? self::captureFatalError();
+        if (null === $err) {
             return;
         }
 
@@ -240,15 +261,18 @@ class Report
     /**
      * Called at exit, to check there's a fatal error and report the error if
      * any.
+     *
+     * @param null|array{type: int, message: string, file: string, line: int} $capturedError
      */
-    public static function shutdownHandler(): void
+    public static function shutdownHandler(?array $capturedError = null): void
     {
         if (self::$shutdownHandled) {
             return;
         }
         self::$shutdownHandled = true;
 
-        if ($err = error_get_last()) {
+        $err = self::normalizeFatalError($capturedError) ?? self::captureFatalError();
+        if (null !== $err) {
             switch ($err['type']) {
                 case E_ERROR:
                 case E_PARSE:
@@ -395,6 +419,29 @@ class Report
             default:
                 return 'NOTICE';
         }
+    }
+
+    /**
+     * @param null|array<string, mixed> $err
+     *
+     * @return null|array{type: int, message: string, file: string, line: int}
+     */
+    private static function normalizeFatalError(?array $err): ?array
+    {
+        if (
+            null === $err
+            || !isset($err['type'], $err['message'], $err['file'], $err['line'])
+            || !\in_array((int) $err['type'], self::FATAL_ERROR_TYPES, true)
+        ) {
+            return null;
+        }
+
+        return [
+            'type'    => (int) $err['type'],
+            'message' => (string) $err['message'],
+            'file'    => (string) $err['file'],
+            'line'    => (int) $err['line'],
+        ];
     }
 
     private static function attachFatalErrorToSpan(SpanInterface $span, string $message, array $err): void

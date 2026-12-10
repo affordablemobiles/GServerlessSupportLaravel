@@ -37,7 +37,10 @@ class LaravelBootInstrumentation implements InstrumentationInterface
         }
     }
 
-    public static function finalizeBootstrapSpan(): void
+    /**
+     * @param null|array{type: int, message: string, file: string, line: int} $capturedError
+     */
+    public static function finalizeBootstrapSpan(?array $capturedError = null): void
     {
         $span = self::$bootSpan;
         if (null === $span) {
@@ -45,7 +48,7 @@ class LaravelBootInstrumentation implements InstrumentationInterface
         }
 
         self::$bootSpan = null;
-        Report::attachFatalErrorIfPresent($span);
+        Report::attachFatalErrorIfPresent($span, $capturedError);
         $span->end();
     }
 

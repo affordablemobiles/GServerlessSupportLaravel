@@ -49,14 +49,17 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
     // Defer FastCGI flush, fatal-error span cleanup, and trace export until after any
     // shutdown handlers registered later in the request (such as Laravel's
     // HandleExceptions::handleShutdown(), which renders fatal 500 error responses) run.
+    // Snapshot any fatal error before later shutdown handlers can overwrite error_get_last().
     register_shutdown_function(static function () use (&$tracerProvider): void {
-        register_shutdown_function(static function () use (&$tracerProvider): void {
+        $capturedError = ErrorBootstrap::captureFatalError();
+
+        register_shutdown_function(static function () use (&$tracerProvider, $capturedError): void {
             if (function_exists('fastcgi_finish_request')) {
                 fastcgi_finish_request();
             }
 
-            LaravelBootInstrumentation::finalizeBootstrapSpan();
-            ErrorBootstrap::shutdownHandler();
+            LaravelBootInstrumentation::finalizeBootstrapSpan($capturedError);
+            ErrorBootstrap::shutdownHandler($capturedError);
 
             if (null !== $tracerProvider) {
                 $previousErrorReporting = error_reporting(E_ALL);
@@ -91,7 +94,6 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
         $forwards               = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
         $_SERVER['REMOTE_ADDR'] = trim(array_shift($forwards));
     }
-    g_serverless_basic_log('audit', 'INFO', 'Correcting Source IP Address (REMOTE_ADDR) to '.($_SERVER['REMOTE_ADDR'] ?? ''), ['ip_address' => $_SERVER['REMOTE_ADDR'] ?? '']);
 
     if (extension_loaded('opentelemetry')) {
         try {
@@ -219,6 +221,12 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
     // Initialise Error Reporting after OpenTelemetry C-extension hooks are registered so
     // LoggingClient does not invoke Guzzle prior to GuzzleInstrumentation::register().
     ErrorBootstrap::init(null, false);
+
+    // Emit the REMOTE_ADDR audit log AFTER OpenTelemetry hooks and Error Reporting are
+    // initialised so g_serverless_basic_log() -> g_project() -> Metadata::getProjectId()
+    // cannot invoke Guzzle prior to GuzzleInstrumentation::register() when GOOGLE_CLOUD_PROJECT
+    // is unset (e.g. Cloud Run).
+    g_serverless_basic_log('audit', 'INFO', 'Correcting Source IP Address (REMOTE_ADDR) to '.($_SERVER['REMOTE_ADDR'] ?? ''), ['ip_address' => $_SERVER['REMOTE_ADDR'] ?? '']);
 
     if (!empty($_SERVER['HTTP_X_APPENGINE_HTTPS'])) {
         // Turn HTTPS on for Laravel

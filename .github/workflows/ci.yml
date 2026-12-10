@@ -91,3 +91,53 @@ jobs:
 
       - name: Run PHPUnit Tests
         run: vendor/bin/phpunit
+
+  js-assets:
+    runs-on: ubuntu-latest
+    # Run after `ci` so auto-commits (php-cs-fixer + rebuilt JS assets) never race on the same PR branch.
+    needs: ci
+    if: ${{ !cancelled() }}
+    env:
+      HAS_APP_SECRETS: ${{ secrets.COMPOSER_AUTH_APP_ID != '' && secrets.COMPOSER_AUTH_APP_PRIVATE_KEY != '' }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref || '' }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Node Dependencies
+        # stacktrace-gps is installed from git and its prepare script invokes Webpack 4 (MD4 hash),
+        # which requires --openssl-legacy-provider on Node 22; --ignore-scripts skips its deprecated
+        # phantomjs-prebuilt dev dependency while keeping native esbuild/rollup optional binaries intact.
+        env:
+          NODE_OPTIONS: --openssl-legacy-provider
+        run: npm ci --ignore-scripts
+
+      - name: Build Client-Side JS Assets
+        run: npm run build
+
+      - name: Commit Rebuilt JS Assets
+        if: >-
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && env.HAS_APP_SECRETS == 'true' && github.actor != 'dependabot[bot]') ||
+          (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name != 'php8.3-laravel12.x' && github.ref_name != 'main' && github.ref_name != 'master')
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "chore(assets): rebuild client-side JS assets"
+          file_pattern: "src/resources/js/dist"
+          add_options: "-A"
+          branch: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+
+      - name: Verify Built JS Assets Are Up To Date
+        run: |
+          if [ -n "$(git status --porcelain -- src/resources/js/dist)" ]; then
+            echo "::error::Client-side JS assets in src/resources/js/dist are out of date. Trigger this workflow via workflow_dispatch on this branch, or run 'NODE_OPTIONS=--openssl-legacy-provider npm ci --ignore-scripts && npm run build' locally and commit src/resources/js/dist."
+            git status --short -- src/resources/js/dist
+            exit 1
+          fi

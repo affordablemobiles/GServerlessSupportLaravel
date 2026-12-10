@@ -22,11 +22,11 @@ final class LaravelWatcherSpanNamingTest extends TestCase
     {
         self::assertSame(
             'laravel/middleware [EncryptCookies]',
-            RequestWatcher::formatMiddlewareSpanName('Illuminate\\Cookie\\Middleware\\EncryptCookies'),
+            RequestWatcher::formatMiddlewareSpanName('Illuminate\Cookie\Middleware\EncryptCookies'),
         );
         self::assertSame(
             'laravel/middleware [CheckOrderIsValidMiddleware]',
-            RequestWatcher::formatMiddlewareSpanName('App\\Http\\Middleware\\CheckOrderIsValidMiddleware'),
+            RequestWatcher::formatMiddlewareSpanName('App\Http\Middleware\CheckOrderIsValidMiddleware'),
         );
         self::assertSame(
             'laravel/middleware [Anonymous]',
@@ -37,7 +37,7 @@ final class LaravelWatcherSpanNamingTest extends TestCase
             RequestWatcher::formatMiddlewareSpanName(''),
         );
 
-        $overlong = RequestWatcher::formatMiddlewareSpanName('App\\Http\\Middleware\\'.str_repeat('VeryLongMiddlewareName', 8));
+        $overlong = RequestWatcher::formatMiddlewareSpanName('App\Http\Middleware\\'.str_repeat('VeryLongMiddlewareName', 8));
         self::assertLessThanOrEqual(125, \strlen($overlong));
         self::assertStringEndsWith('...]', $overlong);
     }
@@ -45,12 +45,12 @@ final class LaravelWatcherSpanNamingTest extends TestCase
     public function testResolveControllerTargetHandlesStandardInvokableAndClosureRoutes(): void
     {
         $standardRoute = new Route('POST', '/', [
-            'uses'       => 'App\\Http\\Controllers\\CheckoutController@store',
-            'controller' => 'App\\Http\\Controllers\\CheckoutController@store',
+            'uses'       => 'App\Http\Controllers\CheckoutController@store',
+            'controller' => 'App\Http\Controllers\CheckoutController@store',
         ]);
         self::assertSame(
             [
-                'App\\Http\\Controllers\\CheckoutController::store',
+                'App\Http\Controllers\CheckoutController::store',
                 'laravel/controller [CheckoutController::store]',
             ],
             RequestWatcher::resolveControllerTarget($standardRoute),
@@ -86,8 +86,8 @@ final class LaravelWatcherSpanNamingTest extends TestCase
         );
 
         $longMethodRoute = new Route('POST', '/long', [
-            'uses'       => 'App\\Http\\Controllers\\CheckoutController@'.str_repeat('veryLongActionMethodName', 6),
-            'controller' => 'App\\Http\\Controllers\\CheckoutController@'.str_repeat('veryLongActionMethodName', 6),
+            'uses'       => 'App\Http\Controllers\CheckoutController@'.str_repeat('veryLongActionMethodName', 6),
+            'controller' => 'App\Http\Controllers\CheckoutController@'.str_repeat('veryLongActionMethodName', 6),
         ]);
         [, $longSpanName] = RequestWatcher::resolveControllerTarget($longMethodRoute);
         self::assertLessThanOrEqual(125, \strlen($longSpanName));
@@ -110,7 +110,7 @@ final class LaravelWatcherSpanNamingTest extends TestCase
         );
         self::assertSame(
             'laravel/view [partials/banner.blade.php]',
-            ViewWatcher::formatViewSpanName('C:\\app\\resources\\views\\partials\\banner.blade.php'),
+            ViewWatcher::formatViewSpanName('C:\app\resources\views\partials\banner.blade.php'),
         );
         self::assertSame(
             'laravel/view [9f8e7d6c5b4a.php]',

@@ -67,10 +67,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-composer-
 
-      - name: Ignore malformed Packagist advisory for patched Laravel 12.68+
+      - name: Ignore malformed Packagist Laravel 12/13 advisory ranges in Composer 2.11+
         run: |
-          composer config --global --json policy.advisories.ignore-id \
-            '{"PKSA-4hy6-m98j-dz9f":"False positive on Laravel >=12.68.0: Packagist lists >=12.45.0|<13.27.0 instead of GitHub GHSA-5wcm-3v2w-8362 (<12.68.0)."}'
+          composer config --global --json policy.advisories.ignore \
+            '{"laravel/framework":"Packagist advisories use <12.x|<13.y OR-ranges without >=13.0.0, falsely blocking patched Laravel 12.x releases."}'
 
       - name: Install Dependencies
         run: composer install -o --prefer-dist --no-progress

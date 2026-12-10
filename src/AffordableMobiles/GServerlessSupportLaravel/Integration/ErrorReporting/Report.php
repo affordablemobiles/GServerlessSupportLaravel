@@ -50,7 +50,7 @@ class Report
         if (!self::$initialized) {
             if ($registerShutdownHandler) {
                 register_shutdown_function([self::class, 'shutdownHandler']);
-            }\
+            }
             set_exception_handler([self::class, 'exceptionHandler']);
             set_error_handler([self::class, 'errorHandler']);
             self::$initialized = true;
@@ -221,7 +221,7 @@ class Report
             return;
         }
 
-        $err = error_get_last();\
+        $err = error_get_last();
         if (null === $err || !\in_array($err['type'], [E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR, E_USER_ERROR], true)) {
             return;
         }
@@ -399,11 +399,11 @@ class Report
 
     private static function attachFatalErrorToSpan(SpanInterface $span, string $message, array $err): void
     {
-        $span->addEvent('exception', [\
+        $span->addEvent('exception', [
             'exception.type'     => self::getErrorPrefix($err['type']),
             'exception.message'  => $message,
             'exception.filepath' => (string) ($err['file'] ?? ''),
-            'exception.lineno'   => (int) ($err['line'] ?? 0),\
+            'exception.lineno'   => (int) ($err['line'] ?? 0),
         ]);
         $span->setStatus(StatusCode::STATUS_ERROR, $message);
     }

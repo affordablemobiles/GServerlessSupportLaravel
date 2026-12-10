@@ -46,7 +46,7 @@ class LaravelBootInstrumentation implements InstrumentationInterface
 
         self::$bootSpan = null;
         Report::attachFatalErrorIfPresent($span);
-        $span->end();\
+        $span->end();
     }
 
     public static function register(CachedInstrumentation $instrumentation): void

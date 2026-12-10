@@ -2,11 +2,9 @@
 
 declare(strict_types=1);
 use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\ClientSideJavaScript\Services\PreloadService;
-use AffordableMobiles\GServerlessSupportLaravel\Trace\Propagator\CloudTraceFormatter;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\TraceContext;
 use Google\Cloud\Core\Compute\Metadata;
 use Illuminate\Http\Request;
-use OpenTelemetry\API\Trace\Propagation\TraceContextPropagator;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanContext;
 use OpenTelemetry\API\Trace\SpanContextInterface;
@@ -140,31 +138,16 @@ if (!function_exists('g_serverless_trace_context')) {
     function g_serverless_trace_context(): SpanContext
     {
         return once(static function (): SpanContext {
-            $traceparent = $_SERVER['HTTP_TRACEPARENT'] ?? null;
-            if (is_string($traceparent) && '' !== trim($traceparent) && class_exists(TraceContextPropagator::class)) {
-                $carrier = ['traceparent' => trim($traceparent)];
-                if (isset($_SERVER['HTTP_TRACESTATE']) && is_string($_SERVER['HTTP_TRACESTATE']) && '' !== trim($_SERVER['HTTP_TRACESTATE'])) {
-                    $carrier['tracestate'] = trim($_SERVER['HTTP_TRACESTATE']);
-                }
+            $carrier = array_filter(array_map('trim', array_filter([
+                'x-cloud-trace-context' => $_SERVER['HTTP_X_CLOUD_TRACE_CONTEXT'] ?? null,
+                'traceparent'           => $_SERVER['HTTP_TRACEPARENT']           ?? null,
+                'tracestate'            => $_SERVER['HTTP_TRACESTATE']            ?? null,
+            ], is_string(...))));
 
-                $extractedContext = TraceContextPropagator::getInstance()->extract($carrier, null, Context::getRoot());
-                $spanContext      = Span::fromContext($extractedContext)->getContext();
-
-                if ($spanContext->isValid()) {
-                    return $spanContext instanceof SpanContext
-                        ? $spanContext
-                        : SpanContext::createFromRemoteParent(
-                            $spanContext->getTraceId(),
-                            $spanContext->getSpanId(),
-                            $spanContext->getTraceFlags(),
-                            $spanContext->getTraceState(),
-                        );
-                }
-            }
-
-            return CloudTraceFormatter::deserialize(
-                $_SERVER['HTTP_X_CLOUD_TRACE_CONTEXT'] ?? '',
-            );
+            // @var SpanContext
+            return Span::fromContext(
+                TraceContext::propagator()->extract($carrier, null, Context::getRoot()),
+            )->getContext();
         });
     }
 }

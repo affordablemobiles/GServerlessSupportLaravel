@@ -106,7 +106,10 @@ final class TraceContext
             }
 
             if ($value instanceof \Stringable) {
-                $clean[$key] = (string) $value;
+                try {
+                    $clean[$key] = (string) $value;
+                } catch (\Throwable) {
+                }
 
                 continue;
             }
@@ -117,7 +120,10 @@ final class TraceContext
                     if (\is_bool($item) || \is_int($item) || \is_float($item) || \is_string($item)) {
                         $items[] = $item;
                     } elseif ($item instanceof \Stringable) {
-                        $items[] = (string) $item;
+                        try {
+                            $items[] = (string) $item;
+                        } catch (\Throwable) {
+                        }
                     }
                 }
                 $clean[$key] = $items;

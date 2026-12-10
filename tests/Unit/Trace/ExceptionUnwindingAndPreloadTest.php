@@ -85,12 +85,42 @@ final class ExceptionUnwindingAndPreloadTest extends TestCase
 
         $frames = unserialize((string) $span->getAttributes()->get('stackTrace'), ['allowed_classes' => false]);
         self::assertIsArray($frames);
+        self::assertNotEmpty($frames);
         self::assertLessThanOrEqual(30, \count($frames));
+
+        // Internal Trace\Instrumentation file frames (SimpleSpan::attachStackTrace / watchers)
+        // must be stripped so the caller sits at the top of the trace.
+        foreach ($frames as $frame) {
+            self::assertStringNotContainsString('/Trace/Instrumentation/', (string) ($frame['file'] ?? ''));
+        }
+        self::assertSame(__FILE__, $frames[0]['file'] ?? null);
 
         $events = $span->getEvents();
         self::assertCount(1, $events);
         self::assertSame('exception', $events[0]->getName());
         self::assertTrue($events[0]->getAttributes()->get(TraceAttributes::EXCEPTION_ESCAPED));
+    }
+
+    public function testSimpleSpanAttachStackTraceCanBeCalledDirectlyAndRespectsRecordingFlag(): void
+    {
+        $tracer = $this->tracerProvider->getTracer('test');
+        $span   = $tracer->spanBuilder('GuzzleHttp/request')->startSpan();
+
+        SimpleSpan::attachStackTrace($span);
+        $span->end();
+
+        self::assertCount(1, $this->exportedSpans);
+        $exported = $this->exportedSpans[0];
+
+        self::assertSame(__FILE__, $exported->getAttributes()->get(TraceAttributes::CODE_FILEPATH));
+        self::assertTrue($exported->getAttributes()->has(TraceAttributes::CODE_LINENO));
+        self::assertSame(__FUNCTION__, $exported->getAttributes()->get(TraceAttributes::CODE_FUNCTION));
+        self::assertSame(self::class, $exported->getAttributes()->get(TraceAttributes::CODE_NAMESPACE));
+        self::assertTrue($exported->getAttributes()->has('stackTrace'));
+
+        $frames = unserialize((string) $exported->getAttributes()->get('stackTrace'), ['allowed_classes' => false]);
+        self::assertIsArray($frames);
+        self::assertSame(__FILE__, $frames[0]['file'] ?? null);
     }
 
     public function testSimpleSpanSkipsStackTraceCaptureWhenUnsampled(): void

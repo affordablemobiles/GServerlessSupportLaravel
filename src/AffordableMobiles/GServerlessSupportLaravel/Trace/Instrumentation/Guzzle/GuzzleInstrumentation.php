@@ -7,6 +7,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzz
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use GuzzleHttp\ClientInterface as GuzzleClient;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\PromiseInterface;
@@ -27,8 +28,6 @@ class GuzzleInstrumentation implements InstrumentationInterface
 {
     /** @psalm-suppress ArgumentTypeCoercion */
     public const NAME = 'guzzle';
-
-    private const MAX_BACKTRACE_FRAMES = 30;
 
     public static function register(CachedInstrumentation $instrumentation): void
     {
@@ -73,11 +72,8 @@ class GuzzleInstrumentation implements InstrumentationInterface
                 }
 
                 $span = $spanBuilder->startSpan();
-                if ($span->isRecording() && !self::isMetadataServerHost($host)) {
-                    $span->setAttribute(
-                        'stackTrace',
-                        serialize(\array_slice(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, self::MAX_BACKTRACE_FRAMES), 1)),
-                    );
+                if (!self::isMetadataServerHost($host)) {
+                    SimpleSpan::attachStackTrace($span);
                 }
 
                 $context = $span->storeInContext($parentContext);

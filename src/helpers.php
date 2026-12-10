@@ -2,11 +2,13 @@
 
 declare(strict_types=1);
 use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\ClientSideJavaScript\Services\PreloadService;
-use AffordableMobiles\GServerlessSupportLaravel\Trace\Propagator\CloudTraceFormatter;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\TraceContext;
 use Google\Cloud\Core\Compute\Metadata;
+use Illuminate\Http\Request;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanContext;
 use OpenTelemetry\API\Trace\SpanContextInterface;
+use OpenTelemetry\Context\Context;
 
 if (!function_exists('is_cloud_run')) {
     function is_cloud_run()
@@ -135,9 +137,18 @@ if (!function_exists('g_serverless_realpath')) {
 if (!function_exists('g_serverless_trace_context')) {
     function g_serverless_trace_context(): SpanContext
     {
-        return once(static fn () => CloudTraceFormatter::deserialize(
-            $_SERVER['HTTP_X_CLOUD_TRACE_CONTEXT'] ?? '',
-        ));
+        return once(static function (): SpanContext {
+            $carrier = array_filter(array_map('trim', array_filter([
+                'x-cloud-trace-context' => $_SERVER['HTTP_X_CLOUD_TRACE_CONTEXT'] ?? null,
+                'traceparent'           => $_SERVER['HTTP_TRACEPARENT']           ?? null,
+                'tracestate'            => $_SERVER['HTTP_TRACESTATE']            ?? null,
+            ], is_string(...))));
+
+            // @var SpanContext
+            return Span::fromContext(
+                TraceContext::propagator()->extract($carrier, null, Context::getRoot()),
+            )->getContext();
+        });
     }
 }
 
@@ -166,6 +177,19 @@ if (!function_exists('g_serverless_trace_id')) {
     function g_serverless_trace_id(): string
     {
         return 'projects/'.g_project().'/traces/'.g_serverless_short_trace_id();
+    }
+}
+
+if (!function_exists('g_serverless_trace_set_attributes')) {
+    /**
+     * Stamp domain correlation attributes (e.g. order_id, session_id, brand) onto the active
+     * recording span and (by default) the root HTTP server span.
+     *
+     * @param array<string, mixed> $attributes
+     */
+    function g_serverless_trace_set_attributes(array $attributes, ?Request $request = null, bool $includeRootSpan = true): void
+    {
+        TraceContext::setAttributes($attributes, $request, $includeRootSpan);
     }
 }
 

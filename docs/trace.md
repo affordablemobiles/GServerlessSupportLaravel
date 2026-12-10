@@ -39,9 +39,26 @@ This library will automatically load all the tracing functionality when running 
 
 You can stop this by defining an environment variable as: `G_SERVERLESS_TRACE_STOP=true`
 
-A request's trace ID is loaded from the `X-Cloud-Trace-Context` request header and used for application logging (see [here](logging.md)), as well as for tracing - Google defines how frequently requests are traced, documented as:
+Trace context is extracted from both standard W3C `traceparent` (`tracestate`) and Google's `X-Cloud-Trace-Context` request headers (giving precedence to W3C `traceparent` when both are present, and injecting both headers onto internal outbound requests). This context is used for application logging (see [here](logging.md)) as well as distributed tracing. Google defines how frequently requests are traced, documented as:
 
 > For App Engine and Cloud Run, requests are sampled at a maximum rate of 0.1 requests per second for each instance.
+
+## Domain Correlation Attributes
+
+To filter traces in Cloud Trace Explorer by application-level identifiers (such as an order ID, session ID, or brand/theme), use `TraceContext::setAttributes()` or the `g_serverless_trace_set_attributes()` helper inside a middleware or controller:
+
+```php
+use AffordableMobiles\GServerlessSupportLaravel\Trace\TraceContext;
+
+TraceContext::setAttributes([
+    'app.order_id'          => $orderId,
+    'app.session_id'        => $request->session()->getId(),
+    'app.global_session_id' => $globalSessionId,
+    'app.brand'             => $themeCode,
+], $request);
+```
+
+When the current request is sampled (`isRecording() === true`), attributes are stamped onto both the currently active sub-span and the root HTTP server span (`null` values are skipped automatically, and unsampled requests no-op at zero cost).
 
 ## Customization
 

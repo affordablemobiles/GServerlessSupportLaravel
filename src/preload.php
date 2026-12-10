@@ -8,7 +8,7 @@ use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Datastore\
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle\GuzzleInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\LaravelBootInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\MongoDB\MongoDBInstrumentation;
-use AffordableMobiles\GServerlessSupportLaravel\Trace\Propagator\CloudTracePropagator;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\TraceContext;
 use AffordableMobiles\OpenTelemetry\CloudTrace\SpanExporterFactory;
 use App\Trace\InstrumentationLoader;
 use Google\Cloud\Storage\StorageClient;
@@ -83,7 +83,7 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 ),
             )->activate();
 
-            $propagator = CloudTracePropagator::getInstance();
+            $propagator = TraceContext::propagator();
 
             $exporterErrorReporter = static function (string $message, ?Throwable $exception = null): void {
                 ErrorBootstrap::exceptionHandler(

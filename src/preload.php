@@ -93,12 +93,8 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                     'warning',
                 );
             };
-            $exporterFactory = (null !== (new ReflectionClass(SpanExporterFactory::class))->getConstructor())
-                ? new SpanExporterFactory($exporterErrorReporter)
-                : new SpanExporterFactory();
-
             $spanProcessor = new SimpleSpanProcessor(
-                $exporterFactory->create(),
+                (new SpanExporterFactory($exporterErrorReporter))->create(),
             );
 
             $sampler = new ParentBased(

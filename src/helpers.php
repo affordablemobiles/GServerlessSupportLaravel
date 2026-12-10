@@ -4,7 +4,9 @@ declare(strict_types=1);
 use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\ClientSideJavaScript\Services\PreloadService;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Propagator\CloudTraceFormatter;
 use Google\Cloud\Core\Compute\Metadata;
+use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanContext;
+use OpenTelemetry\API\Trace\SpanContextInterface;
 
 if (!function_exists('is_cloud_run')) {
     function is_cloud_run()
@@ -139,10 +141,24 @@ if (!function_exists('g_serverless_trace_context')) {
     }
 }
 
+if (!function_exists('g_serverless_active_span_context')) {
+    function g_serverless_active_span_context(): SpanContextInterface
+    {
+        if (class_exists(Span::class)) {
+            $activeContext = Span::getCurrent()->getContext();
+            if ($activeContext->isValid()) {
+                return $activeContext;
+            }
+        }
+
+        return g_serverless_trace_context();
+    }
+}
+
 if (!function_exists('g_serverless_short_trace_id')) {
     function g_serverless_short_trace_id(): string
     {
-        return g_serverless_trace_context()->getTraceId();
+        return g_serverless_active_span_context()->getTraceId();
     }
 }
 
@@ -156,14 +172,21 @@ if (!function_exists('g_serverless_trace_id')) {
 if (!function_exists('g_serverless_basic_log')) {
     function g_serverless_basic_log($logName, $severity, $message, $context = []): void
     {
+        $spanContext = g_serverless_active_span_context();
+
         $record = [
             'severity'                     => $severity,
             'message'                      => $message,
             'context'                      => $context,
             'customLogName'                => $logName,
-            'logging.googleapis.com/trace' => g_serverless_trace_id(),
+            'logging.googleapis.com/trace' => 'projects/'.g_project().'/traces/'.$spanContext->getTraceId(),
             'time'                         => (new DateTimeImmutable())->format(DateTimeInterface::RFC3339_EXTENDED),
         ];
+
+        if ($spanContext->isValid()) {
+            $record['logging.googleapis.com/spanId']        = $spanContext->getSpanId();
+            $record['logging.googleapis.com/trace_sampled'] = $spanContext->isSampled();
+        }
 
         @file_put_contents('php://stderr', json_encode($record)."\n", FILE_APPEND);
     }

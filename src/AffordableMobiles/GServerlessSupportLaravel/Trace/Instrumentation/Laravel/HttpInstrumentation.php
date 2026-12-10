@@ -84,7 +84,7 @@ class HttpInstrumentation implements InstrumentationInterface
                     }
 
                     if ($span->isRecording()) {
-                        if (null === $exception) {
+                        if (null === $exception && !self::hasErrorStatus($span)) {
                             $span->setStatus(StatusCode::STATUS_ERROR, 'Span abandoned due to uncaught exception or fatal error');
                         }
                         $span->end();
@@ -97,10 +97,7 @@ class HttpInstrumentation implements InstrumentationInterface
 
                 if ($span) {
                     if ($response) {
-                        if (
-                            $response->getStatusCode() >= 400
-                            && !($span instanceof ReadableSpanInterface && StatusCode::STATUS_ERROR === $span->toSpanData()->getStatus()->getCode())
-                        ) {
+                        if ($response->getStatusCode() >= 400 && !self::hasErrorStatus($span)) {
                             $span->setStatus(StatusCode::STATUS_ERROR);
                         }
                         $span->setAttribute(TraceAttributes::HTTP_RESPONSE_STATUS_CODE, $response->getStatusCode());
@@ -115,6 +112,12 @@ class HttpInstrumentation implements InstrumentationInterface
                 }
             }
         );
+    }
+
+    private static function hasErrorStatus(SpanInterface $span): bool
+    {
+        return $span instanceof ReadableSpanInterface
+            && StatusCode::STATUS_ERROR === $span->toSpanData()->getStatus()->getCode();
     }
 
     private static function httpTarget(Request $request): string

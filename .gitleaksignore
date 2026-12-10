@@ -1,0 +1,15 @@
+# gitleaks fingerprints for known false positives (consumed by the public mirror
+# secret scan in affordablemobiles-enterprise/infrastructure.devops.public-mirror).
+#
+# Format: <commit>:<file>:<rule-id>:<line>
+# Fingerprints are commit-specific: if any of these commits are rebased/squashed,
+# re-run `gitleaks git --report-format json --report-path r.json` and update.
+
+# Dummy JWT in URL/path secret redaction test (feat(trace) span names)
+57a9c78dec0b9bda1ea412d8a7b45f4f9278863a:tests/Unit/Trace/InstrumentationContractTest.php:jwt:213
+
+# Dummy PEM/password fixtures in SensitiveParameter stack-trace redaction tests
+49fa5f04621db49e17b113ac8c8b2a1fe0ea7648:tests/Unit/Http/Soap/SoapSensitiveParameterHardeningTest.php:private-key:225
+2afeee7158459e7a62df77899b336d0ce63ce407:tests/Unit/Http/Auth/SensitiveParameterHardeningTest.php:generic-api-key:849
+2afeee7158459e7a62df77899b336d0ce63ce407:tests/Unit/Http/Auth/SensitiveParameterHardeningTest.php:private-key:638
+2afeee7158459e7a62df77899b336d0ce63ce407:tests/Unit/Http/Auth/SensitiveParameterHardeningTest.php:private-key:698

@@ -106,30 +106,21 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 $sampler = new AlwaysOnSampler();
             }
 
-            $defaultResource    = ResourceInfoFactory::defaultResource();
-            $resourceAttributes = [];
+            $defaultResource = ResourceInfoFactory::defaultResource();
+            $projectId       = g_project() ?: null;
+            $serviceName     = g_service() ?: null;
+            $serviceVersion  = g_version() ?: null;
 
-            $projectId = g_project();
-            if (is_string($projectId) && '' !== $projectId) {
-                $resourceAttributes['gcp.project_id']    = $projectId;
-                $resourceAttributes['service.namespace'] = $projectId;
-            }
-
-            $serviceName = g_service();
-            if (is_string($serviceName) && '' !== $serviceName) {
-                if ('unknown_service:php' === $defaultResource->getAttributes()->get('service.name')) {
-                    $resourceAttributes['service.name'] = ('default' === $serviceName && is_string($projectId) && '' !== $projectId)
-                        ? $projectId
-                        : $serviceName;
-                }
-                $resourceAttributes['faas.name'] = $serviceName;
-            }
-
-            $serviceVersion = g_version();
-            if (is_string($serviceVersion) && '' !== $serviceVersion) {
-                $resourceAttributes['service.version'] = $serviceVersion;
-                $resourceAttributes['faas.version']    = $serviceVersion;
-            }
+            $resourceAttributes = array_filter([
+                'gcp.project_id'    => $projectId,
+                'service.namespace' => $projectId,
+                'service.name'      => 'unknown_service:php' === $defaultResource->getAttributes()->get('service.name')
+                    ? ('default' === $serviceName ? ($projectId ?? $serviceName) : $serviceName)
+                    : null,
+                'faas.name'       => $serviceName,
+                'service.version' => $serviceVersion,
+                'faas.version'    => $serviceVersion,
+            ], is_string(...));
 
             $resource = [] !== $resourceAttributes
                 ? $defaultResource->merge(ResourceInfo::create(Attributes::create($resourceAttributes)))

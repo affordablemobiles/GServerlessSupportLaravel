@@ -47,28 +47,33 @@ final class TraceContext
             return;
         }
 
+        $currentSpan   = Span::getCurrent();
+        $targets       = [];
+        if ($currentSpan->isRecording()) {
+            $targets[] = $currentSpan;
+        }
+
+        if ($includeRootSpan) {
+            $resolvedRequest = $request ?? self::resolveCurrentRequest();
+            $rootSpan        = $resolvedRequest?->attributes->get(SpanInterface::class);
+
+            if ($rootSpan instanceof SpanInterface && $rootSpan !== $currentSpan && $rootSpan->isRecording()) {
+                $targets[] = $rootSpan;
+            }
+        }
+
+        if ([] === $targets) {
+            return;
+        }
+
         $sanitized = self::sanitizeAttributes($attributes);
         if ([] === $sanitized) {
             return;
         }
 
-        $currentSpan = Span::getCurrent();
-        if ($currentSpan->isRecording()) {
+        foreach ($targets as $targetSpan) {
             foreach ($sanitized as $key => $value) {
-                $currentSpan->setAttribute($key, $value);
-            }
-        }
-
-        if (!$includeRootSpan) {
-            return;
-        }
-
-        $resolvedRequest = $request ?? self::resolveCurrentRequest();
-        $rootSpan        = $resolvedRequest?->attributes->get(SpanInterface::class);
-
-        if ($rootSpan instanceof SpanInterface && $rootSpan !== $currentSpan && $rootSpan->isRecording()) {
-            foreach ($sanitized as $key => $value) {
-                $rootSpan->setAttribute($key, $value);
+                $targetSpan->setAttribute($key, $value);
             }
         }
     }

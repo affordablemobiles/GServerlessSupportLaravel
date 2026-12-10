@@ -10,6 +10,7 @@ use OpenTelemetry\API\Trace\Propagation\TraceContextPropagator;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanContext;
 use OpenTelemetry\API\Trace\SpanContextInterface;
+use OpenTelemetry\Context\Context;
 
 if (!function_exists('is_cloud_run')) {
     function is_cloud_run()
@@ -146,7 +147,7 @@ if (!function_exists('g_serverless_trace_context')) {
                     $carrier['tracestate'] = trim($_SERVER['HTTP_TRACESTATE']);
                 }
 
-                $extractedContext = TraceContextPropagator::getInstance()->extract($carrier);
+                $extractedContext = TraceContextPropagator::getInstance()->extract($carrier, null, Context::getRoot());
                 $spanContext      = Span::fromContext($extractedContext)->getContext();
 
                 if ($spanContext->isValid()) {

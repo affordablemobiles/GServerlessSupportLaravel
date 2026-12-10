@@ -159,21 +159,55 @@ final class PropagatorAndTraceContextTest extends TestCase
         self::assertSame($expected, $activeAttrs);
         self::assertSame($expected, $rootAttrs);
 
-        // Non-recording spans must receive zero setAttribute calls
+        // Non-recording spans must be a true no-op (never invoking Stringable::__toString())
         $nonRecordingAttrs = [];
         $nonRecordingSpan  = $this->createRecordingSpanMock(false, $nonRecordingAttrs);
         $nonRecRequest     = Request::create('https://checkout.mobilephonesdirect.co.uk/', 'GET');
         $nonRecRequest->attributes->set(SpanInterface::class, $nonRecordingSpan);
 
+        $throwingStringable = new class implements \Stringable {
+            public function __toString(): string
+            {
+                throw new \RuntimeException('__toString() must not be invoked for non-recording spans');
+            }
+        };
+
         $nonRecScope = Context::storage()->attach($nonRecordingSpan->storeInContext(Context::getCurrent()));
 
         try {
-            TraceContext::setAttributes(['app.order_id' => '99999'], $nonRecRequest);
+            TraceContext::setAttributes(['app.order_id' => $throwingStringable], $nonRecRequest);
         } finally {
             $nonRecScope->detach();
         }
 
         self::assertSame([], $nonRecordingAttrs);
+    }
+
+    public function testMalformedTraceparentFallsBackToCloudTraceEvenWhenActiveSpanExists(): void
+    {
+        $activeContext = SpanContext::create(
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            'bbbbbbbbbbbbbbbb',
+            1,
+        );
+        $activeSpan = $this->createMock(SpanInterface::class);
+        $activeSpan->method('getContext')->willReturn($activeContext);
+
+        $scope = Context::storage()->attach(
+            Context::getCurrent()->with(ContextKeys::span(), $activeSpan),
+        );
+
+        $_SERVER['HTTP_TRACEPARENT']           = 'not-a-valid-traceparent';
+        $_SERVER['HTTP_X_CLOUD_TRACE_CONTEXT'] = '11112222333344445555666677778888/42;o=1';
+
+        try {
+            $resolved = g_serverless_trace_context();
+        } finally {
+            $scope->detach();
+        }
+
+        self::assertTrue($resolved->isValid());
+        self::assertSame('11112222333344445555666677778888', $resolved->getTraceId());
     }
 
     /**

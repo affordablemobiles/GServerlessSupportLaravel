@@ -5,8 +5,13 @@ declare(strict_types=1);
 namespace AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting;
 
 use AffordableMobiles\GServerlessSupportLaravel\Log\Metadata\MetadataProvider;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\LaravelBootInstrumentation;
 use Google\Cloud\Logging\LoggingClient;
 use Google\Cloud\Logging\PsrLogger;
+use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\API\Trace\SpanInterface;
+use OpenTelemetry\API\Trace\StatusCode;
+use OpenTelemetry\Context\Context;
 use Psr\Log\LogLevel;
 
 /**
@@ -16,16 +21,31 @@ class Report
 {
     public const DEFAULT_LOGNAME = 'exception';
 
+    private const FATAL_ERROR_TYPES = [
+        E_ERROR,
+        E_PARSE,
+        E_COMPILE_ERROR,
+        E_CORE_ERROR,
+        E_USER_ERROR,
+    ];
+
     /** @var PsrLogger */
     public static $psrLogger;
+
+    private static bool $initialized     = false;
+    private static bool $shutdownHandled = false;
 
     /**
      * Register hooks for error reporting.
      *
      * @codeCoverageIgnore
      */
-    public static function init(?PsrLogger $psrLogger = null): void
+    public static function init(?PsrLogger $psrLogger = null, bool $registerShutdownHandler = true): void
     {
+        if (self::$initialized && null === $psrLogger) {
+            return;
+        }
+
         $options = [
             'metadataProvider' => MetadataProvider::instance(),
             'batchEnabled'     => false,
@@ -35,14 +55,31 @@ class Report
             ->psrLogger(self::DEFAULT_LOGNAME, $options)
         ;
 
-        register_shutdown_function([self::class, 'shutdownHandler']);
-        set_exception_handler([self::class, 'exceptionHandler']);
-        set_error_handler([self::class, 'errorHandler']);
+        if (!self::$initialized) {
+            if ($registerShutdownHandler) {
+                register_shutdown_function([self::class, 'shutdownHandler']);
+            }
+            set_exception_handler([self::class, 'exceptionHandler']);
+            set_error_handler([self::class, 'errorHandler']);
+            self::$initialized = true;
+        }
     }
 
     public static function exceptionHandler(\Throwable $ex, int $status_code = 500, array $context = [], string $level = LogLevel::ERROR): void
     {
         static $isLogging = false;
+
+        $activeSpan = Span::getCurrent();
+        if ($activeSpan->isRecording()) {
+            $activeSpan->recordException($ex);
+            if ($status_code >= 500) {
+                $activeSpan->setStatus(StatusCode::STATUS_ERROR, $ex->getMessage());
+            }
+        }
+
+        // Service-provider boot failures occur inside Kernel::handle() while the HTTP span is
+        // already active; still annotate any pending laravel/bootstrap span (avoiding duplicates).
+        LaravelBootInstrumentation::recordBootstrapException($ex, $status_code, $activeSpan);
 
         $message = \sprintf('PHP Notice: %s', (string) $ex);
 
@@ -129,9 +166,9 @@ class Report
 
         if ($isLogging) {
             g_serverless_basic_log(self::DEFAULT_LOGNAME, 'ERROR', 'GCP Error Reporter: recursion detected during errorHandler', [
-                'error'   => $message,
-                'file'    => $file,
-                'line'    => $line,
+                'error' => $message,
+                'file'  => $file,
+                'line'  => $line,
             ]);
 
             return true;
@@ -189,17 +226,61 @@ class Report
     }
 
     /**
+     * Snapshot the last PHP error if it represents a fatal error.
+     *
+     * @return null|array{type: int, message: string, file: string, line: int}
+     */
+    public static function captureFatalError(): ?array
+    {
+        return self::normalizeFatalError(error_get_last());
+    }
+
+    /**
+     * @param null|array{type: int, message: string, file: string, line: int} $capturedError
+     */
+    public static function attachFatalErrorIfPresent(SpanInterface $span, ?array $capturedError = null): void
+    {
+        if (!$span->isRecording()) {
+            return;
+        }
+
+        $err = self::normalizeFatalError($capturedError) ?? self::captureFatalError();
+        if (null === $err) {
+            return;
+        }
+
+        $message = \sprintf(
+            '%s: %s in %s on line %d',
+            self::getErrorPrefix($err['type']),
+            $err['message'],
+            $err['file'],
+            $err['line']
+        );
+
+        self::attachFatalErrorToSpan($span, $message, $err);
+    }
+
+    /**
      * Called at exit, to check there's a fatal error and report the error if
      * any.
+     *
+     * @param null|array{type: int, message: string, file: string, line: int} $capturedError
      */
-    public static function shutdownHandler(): void
+    public static function shutdownHandler(?array $capturedError = null): void
     {
-        if ($err = error_get_last()) {
+        if (self::$shutdownHandled) {
+            return;
+        }
+        self::$shutdownHandled = true;
+
+        $err = self::normalizeFatalError($capturedError) ?? self::captureFatalError();
+        if (null !== $err) {
             switch ($err['type']) {
                 case E_ERROR:
                 case E_PARSE:
                 case E_COMPILE_ERROR:
                 case E_CORE_ERROR:
+                case E_USER_ERROR:
                     $message = \sprintf(
                         '%s: %s in %s on line %d',
                         self::getErrorPrefix($err['type']),
@@ -207,6 +288,9 @@ class Report
                         $err['file'],
                         $err['line']
                     );
+
+                    self::closeOpenSpansOnFatalError($message, $err);
+
                     $context = [
                         'context' => [
                             'reportLocation' => [
@@ -230,11 +314,20 @@ class Report
                         ],
                     ];
                     if (self::$psrLogger) {
-                        self::$psrLogger->log(
-                            self::getErrorLevelString($err['type']),
-                            $message,
-                            $context
-                        );
+                        try {
+                            self::$psrLogger->log(
+                                self::getErrorLevelString($err['type']),
+                                $message,
+                                $context
+                            );
+                        } catch (\Throwable $e) {
+                            g_serverless_basic_log(self::DEFAULT_LOGNAME, 'ERROR', 'GCP Error Reporter: failed to log fatal error via PsrLogger', [
+                                'reporter_exception' => $e->getMessage(),
+                                'original_error'     => $message,
+                                'original_file'      => $err['file'],
+                                'original_line'      => $err['line'],
+                            ]);
+                        }
                     }
 
                     break;
@@ -327,6 +420,53 @@ class Report
 
             default:
                 return 'NOTICE';
+        }
+    }
+
+    /**
+     * @param null|array<string, mixed> $err
+     *
+     * @return null|array{type: int, message: string, file: string, line: int}
+     */
+    private static function normalizeFatalError(?array $err): ?array
+    {
+        if (
+            null === $err
+            || !isset($err['type'], $err['message'], $err['file'], $err['line'])
+            || !\in_array((int) $err['type'], self::FATAL_ERROR_TYPES, true)
+        ) {
+            return null;
+        }
+
+        return [
+            'type'    => (int) $err['type'],
+            'message' => (string) $err['message'],
+            'file'    => (string) $err['file'],
+            'line'    => (int) $err['line'],
+        ];
+    }
+
+    private static function attachFatalErrorToSpan(SpanInterface $span, string $message, array $err): void
+    {
+        $span->addEvent('exception', [
+            'exception.type'     => self::getErrorPrefix($err['type']),
+            'exception.message'  => $message,
+            'exception.filepath' => (string) ($err['file'] ?? ''),
+            'exception.lineno'   => (int) ($err['line'] ?? 0),
+        ]);
+        $span->setStatus(StatusCode::STATUS_ERROR, $message);
+    }
+
+    private static function closeOpenSpansOnFatalError(string $message, array $err): void
+    {
+        while ($scope = Context::storage()->scope()) {
+            $scope->detach();
+            $span = Span::fromContext($scope->context());
+
+            if ($span->isRecording()) {
+                self::attachFatalErrorToSpan($span, $message, $err);
+                $span->end();
+            }
         }
     }
 

@@ -147,8 +147,8 @@ class CustomerInstrumentation implements InstrumentationInterface
             },
             post: static function (Customer $model, array $params, mixed $returnValue, ?\Throwable $exception): void {
                 SimpleSpan::post([
-                  'calculated_value' => $returnValue,
-                ]);
+                    'calculated_value' => $returnValue,
+                ], $exception);
             },
         );
     }

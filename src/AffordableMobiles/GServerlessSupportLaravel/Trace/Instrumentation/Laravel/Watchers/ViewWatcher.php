@@ -33,7 +33,7 @@ class ViewWatcher extends Watcher
                 );
             },
             post: static function (CompilerEngine $engine, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -51,7 +51,7 @@ class ViewWatcher extends Watcher
                 );
             },
             post: static function (PrecompiledEngine $engine, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }

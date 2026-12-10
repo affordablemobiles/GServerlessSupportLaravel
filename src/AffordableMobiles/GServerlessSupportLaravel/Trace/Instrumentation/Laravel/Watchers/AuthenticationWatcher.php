@@ -34,7 +34,7 @@ class AuthenticationWatcher extends Watcher
                 $guards = $params[1] ?? [];
 
                 if (!empty($guards)) {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 }
             },
         );

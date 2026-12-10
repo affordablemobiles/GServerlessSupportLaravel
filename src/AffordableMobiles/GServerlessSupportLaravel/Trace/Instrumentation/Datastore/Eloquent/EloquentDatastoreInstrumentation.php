@@ -24,17 +24,14 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
             BaseDatastoreClient::class,
             'lookupBatch',
             pre: static function (BaseDatastoreClient $client, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
-                $batch   = $params[0];
-                $options = $params[1] ?? [];
-
+                $batch      = $params[0];
+                $options    = $params[1] ?? [];
                 $attributes = self::getAttributes($batch, $options);
 
-                $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-
-                SimpleSpan::pre($instrumentation, 'datastore/lookup', $attributes);
+                SimpleSpan::pre($instrumentation, 'datastore/lookup', $attributes, captureStackTrace: true);
             },
             post: static function (BaseDatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -51,11 +48,10 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
                     $type = $query->queryKey();
 
                     $attributes = [
-                        'namespace'  => $options['namespaceId'] ?? null,
-                        'database'   => $options['databaseId']  ?? null,
-                        'project'    => $options['projectId']   ?? null,
-                        'type'       => $type,
-                        'stackTrace' => serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)),
+                        'namespace' => $options['namespaceId'] ?? null,
+                        'database'  => $options['databaseId']  ?? null,
+                        'project'   => $options['projectId']   ?? null,
+                        'type'      => $type,
                     ];
 
                     switch ($type) {
@@ -85,10 +81,10 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
                     report($ex);
                 }
 
-                SimpleSpan::pre($instrumentation, 'datastore/runQuery', $attributes);
+                SimpleSpan::pre($instrumentation, 'datastore/runQuery', $attributes, captureStackTrace: true);
             },
             post: static function (BaseDatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -96,17 +92,14 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
             DatastoreClient::class,
             'insertBatch',
             pre: static function (DatastoreClient $client, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
-                $batch   = $params[0];
-                $options = $params[1] ?? [];
-
+                $batch      = $params[0];
+                $options    = $params[1] ?? [];
                 $attributes = self::getAttributes($batch, $options);
 
-                $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-
-                SimpleSpan::pre($instrumentation, 'datastore/insert', $attributes);
+                SimpleSpan::pre($instrumentation, 'datastore/insert', $attributes, captureStackTrace: true);
             },
             post: static function (DatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -114,17 +107,14 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
             DatastoreClient::class,
             'upsertBatch',
             pre: static function (DatastoreClient $client, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
-                $batch   = $params[0];
-                $options = $params[1] ?? [];
-
+                $batch      = $params[0];
+                $options    = $params[1] ?? [];
                 $attributes = self::getAttributes($batch, $options);
 
-                $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-
-                SimpleSpan::pre($instrumentation, 'datastore/upsert', $attributes);
+                SimpleSpan::pre($instrumentation, 'datastore/upsert', $attributes, captureStackTrace: true);
             },
             post: static function (DatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -132,17 +122,14 @@ class EloquentDatastoreInstrumentation implements InstrumentationInterface
             DatastoreClient::class,
             'deleteBatch',
             pre: static function (DatastoreClient $client, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
-                $batch   = $params[0];
-                $options = $params[1] ?? [];
-
+                $batch      = $params[0];
+                $options    = $params[1] ?? [];
                 $attributes = self::getAttributes($batch, $options);
 
-                $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-
-                SimpleSpan::pre($instrumentation, 'datastore/delete', $attributes);
+                SimpleSpan::pre($instrumentation, 'datastore/delete', $attributes, captureStackTrace: true);
             },
             post: static function (DatastoreClient $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }

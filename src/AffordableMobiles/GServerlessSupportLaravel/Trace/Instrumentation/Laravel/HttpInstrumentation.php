@@ -14,6 +14,7 @@ use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
 use OpenTelemetry\SemConv\TraceAttributes;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -65,31 +66,58 @@ class HttpInstrumentation implements InstrumentationInterface
                 return [$request];
             },
             post: static function (Kernel $kernel, array $params, ?Response $response, ?\Throwable $exception): void {
-                $scope = Context::storage()->scope();
+                $request  = ($params[0] instanceof Request) ? $params[0] : null;
+                $rootSpan = $request?->attributes->get(SpanInterface::class);
+                $span     = null;
+
+                while ($scope = Context::storage()->scope()) {
+                    $scope->detach();
+                    $span = Span::fromContext($scope->context());
+
+                    if (null !== $exception && $span->isRecording()) {
+                        $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
+                        $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
+                    }
+
+                    if ($span === $rootSpan || (null === $rootSpan && !$span->isRecording())) {
+                        break;
+                    }
+
+                    if ($span->isRecording()) {
+                        if (null === $exception && !self::hasErrorStatus($span)) {
+                            $span->setStatus(StatusCode::STATUS_ERROR, 'Span abandoned due to uncaught exception or fatal error');
+                        }
+                        $span->end();
+                    }
+                }
+
                 if (!$scope) {
                     return;
                 }
-                $scope->detach();
-                $span = Span::fromContext($scope->context());
-                if ($exception) {
-                    $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
-                    $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
-                }
-                if ($response) {
-                    if ($response->getStatusCode() >= 400) {
-                        $span->setStatus(StatusCode::STATUS_ERROR);
+
+                if ($span) {
+                    if ($response) {
+                        if ($response->getStatusCode() >= 400 && !self::hasErrorStatus($span)) {
+                            $span->setStatus(StatusCode::STATUS_ERROR);
+                        }
+                        $span->setAttribute(TraceAttributes::HTTP_RESPONSE_STATUS_CODE, $response->getStatusCode());
+                        $span->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $response->getProtocolVersion());
+                        $span->setAttribute(TraceAttributes::HTTP_RESPONSE_BODY_SIZE, $response->headers->get('Content-Length'));
+
+                        // Propagate X-Cloud-Trace-Context header to response
+                        Globals::propagator()->inject($response, ResponsePropagationSetter::instance(), $scope->context());
                     }
-                    $span->setAttribute(TraceAttributes::HTTP_RESPONSE_STATUS_CODE, $response->getStatusCode());
-                    $span->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $response->getProtocolVersion());
-                    $span->setAttribute(TraceAttributes::HTTP_RESPONSE_BODY_SIZE, $response->headers->get('Content-Length'));
 
-                    // Propagate X-Cloud-Trace-Context header to response
-                    Globals::propagator()->inject($response, ResponsePropagationSetter::instance(), $scope->context());
+                    $span->end();
                 }
-
-                $span->end();
             }
         );
+    }
+
+    private static function hasErrorStatus(SpanInterface $span): bool
+    {
+        return $span instanceof ReadableSpanInterface
+            && StatusCode::STATUS_ERROR === $span->toSpanData()->getStatus()->getCode();
     }
 
     private static function httpTarget(Request $request): string

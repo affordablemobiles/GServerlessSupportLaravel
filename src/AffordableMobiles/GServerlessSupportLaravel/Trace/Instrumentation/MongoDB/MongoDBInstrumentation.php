@@ -50,16 +50,16 @@ class MongoDBInstrumentation implements InstrumentationInterface
                         'db.host'                     => \is_array($config['host'] ?? null)
                             ? implode(',', $config['host'])
                             : ($config['host'] ?? null),
-                        'db.port'                     => $config['port'] ?? null,
-                    ]));
+                        'db.port' => $config['port'] ?? null,
+                    ]), captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, 'mongodb/connect');
+                    SimpleSpan::pre($instrumentation, 'mongodb/connect', captureStackTrace: true);
                 }
             },
             post: static function (Connection $connection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -72,15 +72,15 @@ class MongoDBInstrumentation implements InstrumentationInterface
                     SimpleSpan::pre($instrumentation, 'mongodb/disconnect', array_filter([
                         TraceAttributes::DB_SYSTEM    => 'mongodb',
                         TraceAttributes::DB_NAMESPACE => $connection->getDatabaseName(),
-                    ]));
+                    ]), captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, 'mongodb/disconnect');
+                    SimpleSpan::pre($instrumentation, 'mongodb/disconnect', captureStackTrace: true);
                 }
             },
             post: static function (Connection $connection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -93,15 +93,15 @@ class MongoDBInstrumentation implements InstrumentationInterface
                     SimpleSpan::pre($instrumentation, 'mongodb/reconnect', array_filter([
                         TraceAttributes::DB_SYSTEM    => 'mongodb',
                         TraceAttributes::DB_NAMESPACE => $connection->getDatabaseName(),
-                    ]));
+                    ]), captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, 'mongodb/reconnect');
+                    SimpleSpan::pre($instrumentation, 'mongodb/reconnect', captureStackTrace: true);
                 }
             },
             post: static function (Connection $connection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -114,15 +114,15 @@ class MongoDBInstrumentation implements InstrumentationInterface
                     SimpleSpan::pre($instrumentation, 'mongodb/ping', array_filter([
                         TraceAttributes::DB_SYSTEM    => 'mongodb',
                         TraceAttributes::DB_NAMESPACE => $connection->getDatabaseName(),
-                    ]));
+                    ]), captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, 'mongodb/ping');
+                    SimpleSpan::pre($instrumentation, 'mongodb/ping', captureStackTrace: true);
                 }
             },
             post: static function (Connection $connection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -148,15 +148,15 @@ class MongoDBInstrumentation implements InstrumentationInterface
                     SimpleSpan::pre($instrumentation, 'mongodb/client/connect', array_filter([
                         TraceAttributes::DB_SYSTEM => 'mongodb',
                         'db.host'                  => $host,
-                    ]));
+                    ]), captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, 'mongodb/client/connect');
+                    SimpleSpan::pre($instrumentation, 'mongodb/client/connect', captureStackTrace: true);
                 }
             },
             post: static function (Client $client, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }
@@ -180,8 +180,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 $operation,
                 pre: static function (Collection $collection, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation, $operation): void {
                     try {
-                        $attributes               = self::collectionAttributes($collection, $operation);
-                        $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+                        $attributes = self::collectionAttributes($collection, $operation);
 
                         if ('aggregate' === $operation) {
                             $attributes['db.query.text'] = self::safeJsonEncode($params[0] ?? []);
@@ -191,15 +190,15 @@ class MongoDBInstrumentation implements InstrumentationInterface
                             $attributes['db.query.text'] = $params[0] ?? '';
                         }
 
-                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), $attributes);
+                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), $attributes, captureStackTrace: true);
                     } catch (\Throwable $ex) {
                         report($ex);
 
-                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation));
+                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), captureStackTrace: true);
                     }
                 },
                 post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 },
             );
         }
@@ -225,8 +224,7 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 $operation,
                 pre: static function (Collection $collection, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation, $operation): void {
                     try {
-                        $attributes               = self::collectionAttributes($collection, $operation);
-                        $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+                        $attributes = self::collectionAttributes($collection, $operation);
 
                         // Capture filter for operations that have one
                         if (\in_array($operation, ['updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'replaceOne', 'findOneAndDelete', 'findOneAndReplace', 'findOneAndUpdate'], true)) {
@@ -240,15 +238,15 @@ class MongoDBInstrumentation implements InstrumentationInterface
                             $attributes[TraceAttributes::DB_OPERATION_BATCH_SIZE] = \count($params[0] ?? []);
                         }
 
-                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), $attributes);
+                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), $attributes, captureStackTrace: true);
                     } catch (\Throwable $ex) {
                         report($ex);
 
-                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation));
+                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), captureStackTrace: true);
                     }
                 },
                 post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 },
             );
         }
@@ -268,18 +266,17 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 $operation,
                 pre: static function (Collection $collection, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation, $operation): void {
                     try {
-                        $attributes               = self::collectionAttributes($collection, $operation);
-                        $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+                        $attributes = self::collectionAttributes($collection, $operation);
 
-                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), $attributes);
+                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), $attributes, captureStackTrace: true);
                     } catch (\Throwable $ex) {
                         report($ex);
 
-                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation));
+                        SimpleSpan::pre($instrumentation, self::spanName($collection, $operation), captureStackTrace: true);
                     }
                 },
                 post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 },
             );
         }
@@ -290,18 +287,17 @@ class MongoDBInstrumentation implements InstrumentationInterface
             'drop',
             pre: static function (Collection $collection, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 try {
-                    $attributes               = self::collectionAttributes($collection, 'drop');
-                    $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+                    $attributes = self::collectionAttributes($collection, 'drop');
 
-                    SimpleSpan::pre($instrumentation, self::spanName($collection, 'drop'), $attributes);
+                    SimpleSpan::pre($instrumentation, self::spanName($collection, 'drop'), $attributes, captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, self::spanName($collection, 'drop'));
+                    SimpleSpan::pre($instrumentation, self::spanName($collection, 'drop'), captureStackTrace: true);
                 }
             },
             post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -310,19 +306,18 @@ class MongoDBInstrumentation implements InstrumentationInterface
             'rename',
             pre: static function (Collection $collection, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 try {
-                    $attributes                                = self::collectionAttributes($collection, 'rename');
-                    $attributes['stackTrace']                  = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-                    $attributes['db.target_collection.name']   = $params[0] ?? '';
+                    $attributes                              = self::collectionAttributes($collection, 'rename');
+                    $attributes['db.target_collection.name'] = $params[0] ?? '';
 
-                    SimpleSpan::pre($instrumentation, self::spanName($collection, 'rename'), $attributes);
+                    SimpleSpan::pre($instrumentation, self::spanName($collection, 'rename'), $attributes, captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, self::spanName($collection, 'rename'));
+                    SimpleSpan::pre($instrumentation, self::spanName($collection, 'rename'), captureStackTrace: true);
                 }
             },
             post: static function (Collection $collection, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }
@@ -335,18 +330,17 @@ class MongoDBInstrumentation implements InstrumentationInterface
             pre: static function (Database $database, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 try {
                     $attributes                  = self::databaseAttributes($database, 'aggregate');
-                    $attributes['stackTrace']    = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
                     $attributes['db.query.text'] = self::safeJsonEncode($params[0] ?? []);
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'aggregate'), $attributes);
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'aggregate'), $attributes, captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'aggregate'));
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'aggregate'), captureStackTrace: true);
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -356,18 +350,17 @@ class MongoDBInstrumentation implements InstrumentationInterface
             pre: static function (Database $database, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 try {
                     $attributes                  = self::databaseAttributes($database, 'command');
-                    $attributes['stackTrace']    = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
                     $attributes['db.query.text'] = self::safeJsonEncode($params[0] ?? []);
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'command'), $attributes);
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'command'), $attributes, captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'command'));
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'command'), captureStackTrace: true);
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -377,18 +370,17 @@ class MongoDBInstrumentation implements InstrumentationInterface
             pre: static function (Database $database, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 try {
                     $attributes                                      = self::databaseAttributes($database, 'createCollection');
-                    $attributes['stackTrace']                        = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
                     $attributes[TraceAttributes::DB_COLLECTION_NAME] = $params[0] ?? '';
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'createCollection'), $attributes);
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'createCollection'), $attributes, captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'createCollection'));
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'createCollection'), captureStackTrace: true);
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -397,18 +389,17 @@ class MongoDBInstrumentation implements InstrumentationInterface
             'drop',
             pre: static function (Database $database, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 try {
-                    $attributes               = self::databaseAttributes($database, 'drop');
-                    $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+                    $attributes = self::databaseAttributes($database, 'drop');
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'drop'), $attributes);
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'drop'), $attributes, captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'drop'));
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'drop'), captureStackTrace: true);
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -418,18 +409,17 @@ class MongoDBInstrumentation implements InstrumentationInterface
             pre: static function (Database $database, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation): void {
                 try {
                     $attributes                                      = self::databaseAttributes($database, 'dropCollection');
-                    $attributes['stackTrace']                        = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
                     $attributes[TraceAttributes::DB_COLLECTION_NAME] = $params[0] ?? '';
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'dropCollection'), $attributes);
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'dropCollection'), $attributes, captureStackTrace: true);
                 } catch (\Throwable $ex) {
                     report($ex);
 
-                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'dropCollection'));
+                    SimpleSpan::pre($instrumentation, self::databaseSpanName($database, 'dropCollection'), captureStackTrace: true);
                 }
             },
             post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -444,18 +434,17 @@ class MongoDBInstrumentation implements InstrumentationInterface
                 $operation,
                 pre: static function (Database $database, array $params, string $class, string $function, ?string $filename, ?int $lineno) use ($instrumentation, $operation): void {
                     try {
-                        $attributes               = self::databaseAttributes($database, $operation);
-                        $attributes['stackTrace'] = serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+                        $attributes = self::databaseAttributes($database, $operation);
 
-                        SimpleSpan::pre($instrumentation, self::databaseSpanName($database, $operation), $attributes);
+                        SimpleSpan::pre($instrumentation, self::databaseSpanName($database, $operation), $attributes, captureStackTrace: true);
                     } catch (\Throwable $ex) {
                         report($ex);
 
-                        SimpleSpan::pre($instrumentation, self::databaseSpanName($database, $operation));
+                        SimpleSpan::pre($instrumentation, self::databaseSpanName($database, $operation), captureStackTrace: true);
                     }
                 },
                 post: static function (Database $database, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                    SimpleSpan::post();
+                    SimpleSpan::post([], $exception);
                 },
             );
         }
@@ -467,10 +456,10 @@ class MongoDBInstrumentation implements InstrumentationInterface
     private static function collectionAttributes(Collection $collection, string $operation): array
     {
         return array_filter([
-            TraceAttributes::DB_SYSTEM           => 'mongodb',
-            TraceAttributes::DB_NAMESPACE        => $collection->getDatabaseName(),
-            TraceAttributes::DB_COLLECTION_NAME  => $collection->getCollectionName(),
-            TraceAttributes::DB_OPERATION_NAME   => $operation,
+            TraceAttributes::DB_SYSTEM          => 'mongodb',
+            TraceAttributes::DB_NAMESPACE       => $collection->getDatabaseName(),
+            TraceAttributes::DB_COLLECTION_NAME => $collection->getCollectionName(),
+            TraceAttributes::DB_OPERATION_NAME  => $operation,
         ]);
     }
 

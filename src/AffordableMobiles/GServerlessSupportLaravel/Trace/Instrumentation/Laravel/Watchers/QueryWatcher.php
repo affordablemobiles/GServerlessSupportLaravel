@@ -27,14 +27,19 @@ class QueryWatcher extends Watcher
             ConnectorInterface::class,
             'connect',
             pre: function (ConnectorInterface $conn, array $params, string $class, string $function, ?string $filename, ?int $lineno): void {
-                SimpleSpan::pre($this->instrumentation, 'sql CONNECT', [
-                    'driver'      => $params[0]['driver']      ?? 'unknown',
-                    'host'        => $params[0]['host']        ?? '',
-                    'unix_socket' => $params[0]['unix_socket'] ?? '',
-                ]);
+                SimpleSpan::pre(
+                    $this->instrumentation,
+                    'sql CONNECT',
+                    [
+                        'driver'      => $params[0]['driver']      ?? 'unknown',
+                        'host'        => $params[0]['host']        ?? '',
+                        'unix_socket' => $params[0]['unix_socket'] ?? '',
+                    ],
+                    captureStackTrace: true,
+                );
             },
             post: static function (ConnectorInterface $conn, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -50,19 +55,26 @@ class QueryWatcher extends Watcher
                         $operationName = null;
                     }
 
-                    SimpleSpan::pre($this->instrumentation, 'sql '.$operationName, [
-                        TraceAttributes::DB_SYSTEM    => $conn->getDriverName(),
-                        TraceAttributes::DB_NAME      => $conn->getDatabaseName(),
-                        TraceAttributes::DB_OPERATION => $operationName,
-                        TraceAttributes::DB_USER      => $conn->getConfig('username'),
-                        TraceAttributes::DB_STATEMENT => $sql,
-                    ]);
+                    SimpleSpan::pre(
+                        $this->instrumentation,
+                        'sql '.$operationName,
+                        [
+                            TraceAttributes::DB_SYSTEM    => $conn->getDriverName(),
+                            TraceAttributes::DB_NAME      => $conn->getDatabaseName(),
+                            TraceAttributes::DB_OPERATION => $operationName,
+                            TraceAttributes::DB_USER      => $conn->getConfig('username'),
+                            TraceAttributes::DB_STATEMENT => $sql,
+                        ],
+                        captureStackTrace: true,
+                    );
                 } catch (\Throwable $e) {
                     report($e);
+
+                    SimpleSpan::pre($this->instrumentation, 'sql ', captureStackTrace: true);
                 }
             },
             post: static function (Connection $conn, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }

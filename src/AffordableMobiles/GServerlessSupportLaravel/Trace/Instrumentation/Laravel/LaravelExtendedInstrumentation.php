@@ -36,7 +36,7 @@ class LaravelExtendedInstrumentation implements InstrumentationInterface
             ApplicationBuilder::class,
             'create',
             post: static function (ApplicationBuilder $builder, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -47,7 +47,7 @@ class LaravelExtendedInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'laravel/bootstrap/providers', []);
             },
             post: static function (RegisterProviders $scope, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -58,7 +58,7 @@ class LaravelExtendedInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'laravel/bootstrap/providers/boot', []);
             },
             post: static function (BootProviders $scope, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -69,7 +69,7 @@ class LaravelExtendedInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'laravel/bootstrap/exceptions', []);
             },
             post: static function (HandleExceptions $scope, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -80,7 +80,7 @@ class LaravelExtendedInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'laravel/bootstrap/config', []);
             },
             post: static function (LoadConfiguration $scope, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
         hook(
@@ -90,7 +90,7 @@ class LaravelExtendedInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'laravel/bootstrap/env', []);
             },
             post: static function (LoadEnvironmentVariables $scope, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
         hook(
@@ -100,7 +100,7 @@ class LaravelExtendedInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'laravel/bootstrap/facades', []);
             },
             post: static function (RegisterFacades $scope, array $params, mixed $returnValue, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
 
@@ -111,7 +111,7 @@ class LaravelExtendedInstrumentation implements InstrumentationInterface
                 SimpleSpan::pre($instrumentation, 'laravel/request/capture', []);
             },
             post: static function (mixed $request, array $params, mixed $response, ?\Throwable $exception): void {
-                SimpleSpan::post();
+                SimpleSpan::post([], $exception);
             },
         );
     }

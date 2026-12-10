@@ -7,6 +7,7 @@ namespace AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzz
 use AffordableMobiles\GServerlessSupportLaravel\Auth\Token\Middleware\AuthTokenMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Integration\Guzzle\GuzzleRetryMiddleware;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\InstrumentationInterface;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\SimpleSpan;
 use GuzzleHttp\ClientInterface as GuzzleClient;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\PromiseInterface;
@@ -40,6 +41,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
 
                 $propagator    = Globals::propagator();
                 $parentContext = Context::getCurrent();
+                $host          = $request->getUri()->getHost();
 
                 /** @psalm-suppress ArgumentTypeCoercion */
                 $spanBuilder = $instrumentation
@@ -52,10 +54,9 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     ->setAttribute(TraceAttributes::NETWORK_PROTOCOL_VERSION, $request->getProtocolVersion())
                     ->setAttribute(TraceAttributes::USER_AGENT_ORIGINAL, $request->getHeaderLine('User-Agent'))
                     ->setAttribute(TraceAttributes::HTTP_REQUEST_BODY_SIZE, $request->getHeaderLine('Content-Length'))
-                    ->setAttribute(TraceAttributes::SERVER_ADDRESS, $request->getUri()->getHost())
+                    ->setAttribute(TraceAttributes::SERVER_ADDRESS, $host)
                     ->setAttribute(TraceAttributes::SERVER_PORT, $request->getUri()->getPort())
                     ->setAttribute(TraceAttributes::URL_PATH, $request->getUri()->getPath())
-                    ->setAttribute('stackTrace', serialize(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)))
                 ;
 
                 foreach ($propagator->fields() as $field) {
@@ -70,7 +71,11 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     }
                 }
 
-                $span    = $spanBuilder->startSpan();
+                $span = $spanBuilder->startSpan();
+                if (!self::isMetadataServerHost($host)) {
+                    SimpleSpan::attachStackTrace($span);
+                }
+
                 $context = $span->storeInContext($parentContext);
                 $propagator->inject($request, HeadersPropagator::instance(), $context);
 
@@ -100,7 +105,7 @@ class GuzzleInstrumentation implements InstrumentationInterface
                     $options,
                 ];
             },
-            post: static function (GuzzleClient $client, array $params, PromiseInterface $promise, ?\Throwable $exception): void {
+            post: static function (GuzzleClient $client, array $params, ?PromiseInterface $promise, ?\Throwable $exception): void {
                 $scope = Context::storage()->scope();
                 $scope?->detach();
 
@@ -109,10 +114,18 @@ class GuzzleInstrumentation implements InstrumentationInterface
                 }
 
                 $span = Span::fromContext($scope->context());
-                if ($exception) {
+                if (null !== $exception) {
                     $span->recordException($exception, [TraceAttributes::EXCEPTION_ESCAPED => true]);
                     $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
                     $span->end();
+
+                    return;
+                }
+
+                if (null === $promise) {
+                    $span->end();
+
+                    return;
                 }
 
                 $promise->then(
@@ -144,5 +157,12 @@ class GuzzleInstrumentation implements InstrumentationInterface
                 );
             }
         );
+    }
+
+    private static function isMetadataServerHost(string $host): bool
+    {
+        $normalized = strtolower(trim($host));
+
+        return '169.254.169.254' === $normalized || 'metadata.google.internal' === $normalized;
     }
 }

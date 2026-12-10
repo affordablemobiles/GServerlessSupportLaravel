@@ -3,7 +3,11 @@
 declare(strict_types=1);
 
 use AffordableMobiles\GServerlessSupportLaravel\Integration\ErrorReporting\Report as ErrorBootstrap;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Datastore\Eloquent\EloquentDatastoreInstrumentation;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Datastore\GDS\GDSInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle\GuzzleInstrumentation;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Laravel\LaravelBootInstrumentation;
+use AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\MongoDB\MongoDBInstrumentation;
 use AffordableMobiles\GServerlessSupportLaravel\Trace\Propagator\CloudTracePropagator;
 use AffordableMobiles\OpenTelemetry\CloudTrace\SpanExporterFactory;
 use App\Trace\InstrumentationLoader;
@@ -11,6 +15,9 @@ use Google\Cloud\Storage\StorageClient;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\SDK\Common\Attribute\Attributes;
+use OpenTelemetry\SDK\Resource\ResourceInfo;
+use OpenTelemetry\SDK\Resource\ResourceInfoFactory;
 use OpenTelemetry\SDK\Sdk;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOffSampler;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
@@ -37,17 +44,13 @@ foreach ($helpers as $helper) {
 if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
     putenv('GOOGLE_CLOUD_BATCH_DAEMON_FAILURE_DIR=false');
 
+    $tracerProvider = null;
+
     if (extension_loaded('opentelemetry')) {
         try {
             putenv('OTEL_PHP_DETECTORS=none');
 
             require __DIR__.'/AffordableMobiles/GServerlessSupportLaravel/Trace/Propagator/_register.php';
-
-            Context::getCurrent()->withContextValue(
-                Span::wrap(
-                    g_serverless_trace_context(),
-                ),
-            )->activate();
 
             $instrumentation = new CachedInstrumentation('g-serverless-support-laravel.opentelemetry.low-level');
 
@@ -55,8 +58,15 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
             if (!class_exists($loaderInterface)) {
                 $loaderInterface = AffordableMobiles\GServerlessSupportLaravel\Trace\InstrumentationLoader::class;
             }
+
+            // Register C-extension function hooks BEFORE any client libraries (Guzzle,
+            // Datastore, LoggingClient, StorageClient) are instantiated or invoked for
+            // the first time, as zend_observer cannot hook functions after first execution.
             $preregisterList = [
                 GuzzleInstrumentation::class,
+                EloquentDatastoreInstrumentation::class,
+                GDSInstrumentation::class,
+                MongoDBInstrumentation::class,
             ];
             $instrumentationList = $loaderInterface::getInstrumentation();
 
@@ -67,10 +77,24 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 }
             }
 
+            Context::getCurrent()->withContextValue(
+                Span::wrap(
+                    g_serverless_trace_context(),
+                ),
+            )->activate();
+
             $propagator = CloudTracePropagator::getInstance();
 
+            $exporterErrorReporter = static function (string $message, ?Throwable $exception = null): void {
+                ErrorBootstrap::exceptionHandler(
+                    $exception ?? new ErrorException($message, 0, E_USER_WARNING),
+                    200,
+                    ['exporter_warning' => $message],
+                    'warning',
+                );
+            };
             $spanProcessor = new SimpleSpanProcessor(
-                (new SpanExporterFactory())->create(),
+                (new SpanExporterFactory($exporterErrorReporter))->create(),
             );
 
             $sampler = new ParentBased(
@@ -82,16 +106,38 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 $sampler = new AlwaysOnSampler();
             }
 
+            $defaultResource = ResourceInfoFactory::defaultResource();
+            $projectId       = g_project() ?: null;
+            $serviceName     = g_service() ?: null;
+            $serviceVersion  = g_version() ?: null;
+
+            $resourceAttributes = array_filter([
+                'gcp.project_id'    => $projectId,
+                'service.namespace' => $projectId,
+                'service.name'      => 'default' === $serviceName ? ($projectId ?? $serviceName) : $serviceName,
+                'faas.name'         => $serviceName,
+                'service.version'   => $serviceVersion,
+                'faas.version'      => $serviceVersion,
+            ], is_string(...));
+
+            $resource = [] !== $resourceAttributes
+                ? $defaultResource->merge(ResourceInfo::create(Attributes::create($resourceAttributes)))
+                : $defaultResource;
+
             $tracerProvider = (new TracerProviderBuilder())
                 ->addSpanProcessor($spanProcessor)
+                ->setResource($resource)
                 ->setSampler($sampler)
                 ->build()
             ;
 
+            // Install the tracer provider globally BEFORE registering remaining instrumentations
+            // so eager spans (such as LaravelBootInstrumentation's laravel/bootstrap) resolve
+            // the configured provider instead of the default no-op provider.
             Sdk::builder()
                 ->setTracerProvider($tracerProvider)
                 ->setPropagator($propagator)
-                ->setAutoShutdown(true)
+                ->setAutoShutdown(false)
                 ->buildAndRegisterGlobal()
             ;
 
@@ -99,7 +145,7 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
                 $inst::register($instrumentation);
             }
         } catch (Throwable $ex) {
-            ErrorBootstrap::init();
+            ErrorBootstrap::init(null, false);
             ErrorBootstrap::exceptionHandler($ex, 200);
         }
     } else {
@@ -108,8 +154,36 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
         }
     }
 
-    // Set up exception logging properly...
-    ErrorBootstrap::init();
+    // Initialise Error Reporting after OpenTelemetry C-extension hooks are registered so
+    // LoggingClient does not invoke Guzzle prior to GuzzleInstrumentation::register().
+    ErrorBootstrap::init(null, false);
+
+    // Defer fatal-error span cleanup and trace export until after shutdown handlers
+    // registered later in the request (such as Laravel's HandleExceptions::handleShutdown(),
+    // which renders fatal 500 responses and calls Response::send()) have finished.
+    // Snapshot any fatal error first so later shutdown handlers cannot overwrite error_get_last().
+    register_shutdown_function(static function () use (&$tracerProvider): void {
+        $capturedError = ErrorBootstrap::captureFatalError();
+
+        register_shutdown_function(static function () use (&$tracerProvider, $capturedError): void {
+            LaravelBootInstrumentation::finalizeBootstrapSpan($capturedError);
+            ErrorBootstrap::shutdownHandler($capturedError);
+
+            if (null !== $tracerProvider) {
+                $previousErrorReporting = error_reporting(E_ALL);
+                set_error_handler([ErrorBootstrap::class, 'errorHandler']);
+
+                try {
+                    $tracerProvider->shutdown();
+                } catch (Throwable $ex) {
+                    ErrorBootstrap::exceptionHandler($ex, 200, [], 'warning');
+                } finally {
+                    restore_error_handler();
+                    error_reporting($previousErrorReporting);
+                }
+            }
+        });
+    });
 
     // Properly set REMOTE_ADDR from a trustworthy source (hopefully).
     $sourceIPHeader = 'HTTP_'.strtoupper(
@@ -124,11 +198,11 @@ if (is_g_serverless() && (PHP_SAPI !== 'cli')) {
         $_SERVER['REMOTE_ADDR'] = $_SERVER[$sourceIPHeader];
     } elseif (!empty($_SERVER['HTTP_X_APPENGINE_USER_IP'])) {
         $_SERVER['REMOTE_ADDR'] = $_SERVER['HTTP_X_APPENGINE_USER_IP'];
-    } else {
+    } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
         $forwards               = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
         $_SERVER['REMOTE_ADDR'] = trim(array_shift($forwards));
     }
-    g_serverless_basic_log('audit', 'INFO', 'Correcting Source IP Address (REMOTE_ADDR) to '.$_SERVER['REMOTE_ADDR'], ['ip_address' => $_SERVER['REMOTE_ADDR']]);
+    g_serverless_basic_log('audit', 'INFO', 'Correcting Source IP Address (REMOTE_ADDR) to '.($_SERVER['REMOTE_ADDR'] ?? ''), ['ip_address' => $_SERVER['REMOTE_ADDR'] ?? '']);
 
     if (!empty($_SERVER['HTTP_X_APPENGINE_HTTPS'])) {
         // Turn HTTPS on for Laravel
